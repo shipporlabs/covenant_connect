@@ -1,11 +1,13 @@
 import 'package:flutter/material.dart';
-import '../../data/mock_data.dart';
+import '../../config/app_config.dart';
 import '../../models/community_event.dart';
+import '../../repositories/events_repository.dart';
+import '../../services/backend_error.dart';
 import '../../theme/app_colors.dart';
 import '../../theme/app_dimens.dart';
 import '../../theme/app_text_styles.dart';
 import '../../widgets/app_button.dart';
-import '../../widgets/avatar_placeholder.dart';
+import '../../widgets/member_avatar.dart';
 import '../../widgets/screen_header.dart';
 
 /// Matches image 9. In the source design this screen is what the "Home"
@@ -18,12 +20,57 @@ class EventsScreen extends StatefulWidget {
 }
 
 class _EventsScreenState extends State<EventsScreen> {
+  final _repository = EventsRepository();
   int _tab = 0;
   final _tabs = const ['Upcoming', 'My RSVPs', 'Past'];
 
+  List<CommunityEvent> _events = [];
+  bool _loading = true;
+  final Set<String> _busyEventIds = {};
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    setState(() => _loading = true);
+    try {
+      final events = await _repository.upcomingEvents();
+      if (mounted) setState(() => _events = events);
+    } catch (error) {
+      if (mounted) BackendError.showSnackBar(context, error);
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _toggleRsvp(CommunityEvent event) async {
+    setState(() => _busyEventIds.add(event.id));
+    try {
+      if (event.rsvped) {
+        await _repository.cancelRsvp(event.id);
+      } else {
+        await _repository.rsvp(event.id);
+      }
+      await _load();
+    } catch (error) {
+      if (mounted) BackendError.showSnackBar(context, error);
+    } finally {
+      if (mounted) setState(() => _busyEventIds.remove(event.id));
+    }
+  }
+
+  List<CommunityEvent> get _visible {
+    if (_tab == 1) return _events.where((e) => e.rsvped).toList();
+    return _events; // "Past" (_tab == 2) isn't covered by upcomingEvents() —
+    // wire a separate past-events query when that's needed.
+  }
+
   @override
   Widget build(BuildContext context) {
-    final events = MockData.events;
+    final events = _visible;
     return Scaffold(
       backgroundColor: AppColors.inkDeep,
       body: SafeArea(
@@ -60,11 +107,23 @@ class _EventsScreenState extends State<EventsScreen> {
               ),
               const SizedBox(height: AppDimens.space4),
               Expanded(
-                child: ListView.separated(
-                  itemCount: events.length,
-                  separatorBuilder: (_, __) => const SizedBox(height: AppDimens.space4),
-                  itemBuilder: (context, i) => _EventCard(event: events[i]),
-                ),
+                child: _loading
+                    ? const Center(child: CircularProgressIndicator(color: AppColors.lime))
+                    : events.isEmpty
+                        ? Center(child: Text('No events to show yet.', style: AppTextStyles.secondary()))
+                        : RefreshIndicator(
+                            onRefresh: _load,
+                            color: AppColors.lime,
+                            child: ListView.separated(
+                              itemCount: events.length,
+                              separatorBuilder: (_, __) => const SizedBox(height: AppDimens.space4),
+                              itemBuilder: (context, i) => _EventCard(
+                                event: events[i],
+                                busy: _busyEventIds.contains(events[i].id),
+                                onToggleRsvp: () => _toggleRsvp(events[i]),
+                              ),
+                            ),
+                          ),
               ),
             ],
           ),
@@ -75,8 +134,10 @@ class _EventsScreenState extends State<EventsScreen> {
 }
 
 class _EventCard extends StatelessWidget {
-  const _EventCard({required this.event});
+  const _EventCard({required this.event, required this.busy, required this.onToggleRsvp});
   final CommunityEvent event;
+  final bool busy;
+  final VoidCallback onToggleRsvp;
 
   @override
   Widget build(BuildContext context) {
@@ -92,22 +153,25 @@ class _EventCard extends StatelessWidget {
               width: double.infinity,
               child: Stack(
                 children: [
-                  Positioned.fill(child: AvatarPlaceholder(seed: event.avatarSeed)),
-                  Positioned(
-                    top: AppDimens.space2,
-                    left: AppDimens.space2,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: AppDimens.space2, vertical: 3),
-                      decoration: BoxDecoration(
-                        color: event.rsvped ? AppColors.lime : AppColors.ink.withOpacity(0.85),
-                        borderRadius: BorderRadius.circular(AppDimens.radiusPill),
-                      ),
-                      child: Text(
-                        event.rsvped ? 'RSVP confirmed' : '${event.spacesLeft} spaces left',
-                        style: AppTextStyles.label(color: event.rsvped ? AppColors.ink : AppColors.cream),
+                  Positioned.fill(
+                    child: MemberAvatar(storagePath: event.coverStoragePath, bucket: AppConfig.bucketEventMedia),
+                  ),
+                  if (event.rsvped || event.spacesLeft != null)
+                    Positioned(
+                      top: AppDimens.space2,
+                      left: AppDimens.space2,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: AppDimens.space2, vertical: 3),
+                        decoration: BoxDecoration(
+                          color: event.rsvped ? AppColors.lime : AppColors.ink.withOpacity(0.85),
+                          borderRadius: BorderRadius.circular(AppDimens.radiusPill),
+                        ),
+                        child: Text(
+                          event.rsvped ? 'RSVP confirmed' : '${event.spacesLeft} spaces left',
+                          style: AppTextStyles.label(color: event.rsvped ? AppColors.ink : AppColors.cream),
+                        ),
                       ),
                     ),
-                  ),
                 ],
               ),
             ),
@@ -129,13 +193,22 @@ class _EventCard extends StatelessWidget {
                       Expanded(
                         child: event.rsvped
                             ? SecondaryButton(label: 'Add to calendar', onPressed: () {})
-                            : PrimaryButton(label: 'RSVP', onPressed: () {}),
+                            : PrimaryButton(
+                                label: busy ? '...' : 'RSVP',
+                                onPressed: busy ? null : onToggleRsvp,
+                              ),
                       ),
-                      const SizedBox(width: AppDimens.space4),
-                      TextButton(
-                        onPressed: () {},
-                        child: Text('Details', style: AppTextStyles.bodyBold(color: AppColors.lime)),
-                      ),
+                      const SizedBox(width: AppDimens.space3),
+                      if (event.rsvped)
+                        TextButton(
+                          onPressed: busy ? null : onToggleRsvp,
+                          child: Text(busy ? '...' : 'Cancel', style: AppTextStyles.bodyBold(color: AppColors.alert)),
+                        )
+                      else
+                        TextButton(
+                          onPressed: () {},
+                          child: Text('Details', style: AppTextStyles.bodyBold(color: AppColors.lime)),
+                        ),
                     ],
                   ),
                 ],

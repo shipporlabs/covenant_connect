@@ -1,86 +1,160 @@
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
-import '../../data/mock_data.dart';
 import '../../models/membership_plan.dart';
+import '../../repositories/membership_repository.dart';
+import '../../services/backend_error.dart';
+import '../../services/public_api_client.dart';
 import '../../theme/app_colors.dart';
 import '../../theme/app_dimens.dart';
 import '../../theme/app_text_styles.dart';
 import '../../widgets/app_button.dart';
 import '../../widgets/app_card.dart';
 
-class MembershipScreen extends StatelessWidget {
+class MembershipScreen extends StatefulWidget {
   const MembershipScreen({super.key});
 
   @override
+  State<MembershipScreen> createState() => _MembershipScreenState();
+}
+
+class _MembershipScreenState extends State<MembershipScreen> {
+  final _repository = MembershipRepository();
+  List<MembershipPlan> _plans = [];
+  bool _loading = true;
+  bool _upgrading = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    setState(() => _loading = true);
+    try {
+      final plans = await _repository.fetchPlans();
+      if (mounted) setState(() => _plans = plans);
+    } catch (error) {
+      if (mounted) BackendError.showSnackBar(context, error);
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _upgrade(String tier) async {
+    setState(() => _upgrading = true);
+    try {
+      final url = await _repository.startCheckout(tier: tier);
+      // §6: open the authorisation URL in an in-app browser
+      // (SFSafariViewController / Chrome Custom Tab) and wait for the
+      // return deep link — wire url_launcher (or a webview package) here
+      // once the endpoint actually exists. The webhook is the only
+      // source of truth; don't grant access from this URL directly.
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Checkout ready: $url')),
+        );
+      }
+    } on PublicEndpointNotExposedException catch (error) {
+      if (mounted) BackendError.showSnackBar(context, error);
+    } catch (error) {
+      if (mounted) BackendError.showSnackBar(context, error);
+    } finally {
+      if (mounted) setState(() => _upgrading = false);
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final currentPlan = MockData.plans.firstWhere((p) => p.isCurrent, orElse: () => MockData.plans.first);
+    final currentPlan = _plans.firstWhere(
+      (p) => p.isCurrent,
+      orElse: () => const MembershipPlan(name: 'Seeker', price: 'Free', features: ''),
+    );
 
     return Scaffold(
       backgroundColor: AppColors.inkDeep,
       body: SafeArea(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.symmetric(horizontal: AppDimens.pageMargin),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const SizedBox(height: AppDimens.space3),
-              Row(
-                children: [
-                  IconButton(
-                    onPressed: () => context.pop(),
-                    icon: const Icon(Icons.chevron_left, color: AppColors.cream),
-                  ),
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text('Membership', style: AppTextStyles.heading()),
-                      Text('You are on ${currentPlan.name}', style: AppTextStyles.secondary()),
-                    ],
-                  ),
-                ],
-              ),
-              const SizedBox(height: AppDimens.space4),
-              Text(
-                'Choose the plan that matches how seriously you are praying about this season.',
-                style: AppTextStyles.body(),
-              ),
-              const SizedBox(height: AppDimens.space6),
-              for (final plan in MockData.plans) _PlanTile(plan: plan),
-              const SizedBox(height: AppDimens.space3),
-              AppCard(
+        child: _loading
+            ? const Center(child: CircularProgressIndicator(color: AppColors.lime))
+            : SingleChildScrollView(
+                padding: const EdgeInsets.symmetric(horizontal: AppDimens.pageMargin),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text('7-day Gold Pass · NGN 2,400', style: AppTextStyles.bodyBold()),
-                    const SizedBox(height: 2),
-                    Text('One per member. Returns to your current plan after.', style: AppTextStyles.secondary()),
+                    const SizedBox(height: AppDimens.space3),
+                    Row(
+                      children: [
+                        IconButton(
+                          onPressed: () => context.pop(),
+                          icon: const Icon(Icons.chevron_left, color: AppColors.cream),
+                        ),
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text('Membership', style: AppTextStyles.heading()),
+                            Text('You are on ${currentPlan.name}', style: AppTextStyles.secondary()),
+                          ],
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: AppDimens.space4),
+                    Text(
+                      'Choose the plan that matches how seriously you are praying about this season.',
+                      style: AppTextStyles.body(),
+                    ),
+                    const SizedBox(height: AppDimens.space6),
+                    for (final plan in _plans)
+                      _PlanTile(plan: plan, busy: _upgrading, onUpgrade: () => _upgrade(plan.name.toLowerCase())),
+                    const SizedBox(height: AppDimens.space3),
+                    AppCard(
+                      onTap: _upgrading
+                          ? null
+                          : () async {
+                              try {
+                                final url = await _repository.startGoldPassCheckout();
+                                if (mounted) {
+                                  ScaffoldMessenger.of(context)
+                                      .showSnackBar(SnackBar(content: Text('Checkout ready: $url')));
+                                }
+                              } catch (error) {
+                                if (mounted) BackendError.showSnackBar(context, error);
+                              }
+                            },
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text('7-day Gold Pass', style: AppTextStyles.bodyBold()),
+                          const SizedBox(height: 2),
+                          Text('One per member. Returns to your current plan after.', style: AppTextStyles.secondary()),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: AppDimens.space8),
+                    _FaqItem(
+                      question: 'Can I pay once instead of subscribing?',
+                      answer: 'Yes. A one-off month gives full access for 30 days, then returns to Seeker.',
+                    ),
+                    const SizedBox(height: AppDimens.space4),
+                    _FaqItem(
+                      question: 'What happens to my chats if I downgrade?',
+                      answer: 'Existing conversations stay open. Only new matches and connects are limited.',
+                    ),
+                    const SizedBox(height: AppDimens.space6),
+                    Text('Pay by card, bank transfer, USSD or one-off month.', style: AppTextStyles.secondary()),
+                    const SizedBox(height: AppDimens.space6),
                   ],
                 ),
               ),
-              const SizedBox(height: AppDimens.space8),
-              _FaqItem(
-                question: 'Can I pay once instead of subscribing?',
-                answer: 'Yes. A one-off month gives full access for 30 days, then returns to Seeker.',
-              ),
-              const SizedBox(height: AppDimens.space4),
-              _FaqItem(
-                question: 'What happens to my chats if I downgrade?',
-                answer: 'Existing conversations stay open. Only new matches and connects are limited.',
-              ),
-              const SizedBox(height: AppDimens.space6),
-              Text('Pay by card, bank transfer, USSD or one-off month.', style: AppTextStyles.secondary()),
-              const SizedBox(height: AppDimens.space6),
-            ],
-          ),
-        ),
       ),
     );
   }
 }
 
 class _PlanTile extends StatelessWidget {
-  const _PlanTile({required this.plan});
+  const _PlanTile({required this.plan, required this.busy, required this.onUpgrade});
   final MembershipPlan plan;
+  final bool busy;
+  final VoidCallback onUpgrade;
 
   @override
   Widget build(BuildContext context) {
@@ -106,9 +180,9 @@ class _PlanTile extends StatelessWidget {
                 ),
                 const SizedBox(height: AppDimens.space2),
                 Text(plan.features, style: AppTextStyles.secondary()),
-                if (plan.mostChosen) ...[
+                if (!plan.isCurrent) ...[
                   const SizedBox(height: AppDimens.space3),
-                  PrimaryButton(label: 'Upgrade to Gold', onPressed: () {}),
+                  PrimaryButton(label: busy ? '...' : 'Upgrade to ${plan.name}', onPressed: busy ? null : onUpgrade),
                 ],
               ],
             ),

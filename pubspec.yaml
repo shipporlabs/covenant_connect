@@ -21,6 +21,29 @@ dependencies:
   # See README.md if you'd rather bundle the fonts locally instead.
   google_fonts: ^6.2.1
 
+  # --- Backend integration (see BACKEND_INTEGRATION.md) ---
+
+  # The real backend: Postgres + Auth + Storage + Realtime.
+  supabase_flutter: ^2.6.0
+
+  # Native Google sign-in flow (feeds an ID token into
+  # supabase.auth.signInWithIdToken — the web broker flow is browser-only
+  # per the integration guide).
+  google_sign_in: ^6.2.1
+
+  # Deep-link handling for email confirmation and password-recovery
+  # redirects landing back in the app.
+  app_links: ^6.3.2
+
+  # Session tokens must live in the platform keychain/secure storage, not
+  # plain SharedPreferences — this backs a custom Supabase LocalStorage.
+  flutter_secure_storage: ^9.2.2
+
+  # Plain REST calls to the web-hosted /api/public/... endpoints (§4b, §6)
+  # — checkout, billing, invoices — which aren't reachable through the
+  # Supabase client.
+  http: ^1.2.2
+
 dev_dependencies:
   flutter_test:
     sdk: flutter

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../theme/app_colors.dart';
 import '../../theme/app_dimens.dart';
 import '../../theme/app_text_styles.dart';
@@ -17,7 +18,9 @@ class _SplashScreenState extends State<SplashScreen> {
   void initState() {
     super.initState();
     Future.delayed(const Duration(milliseconds: 1600), () {
-      if (mounted) context.go('/welcome');
+      if (!mounted) return;
+      final signedIn = Supabase.instance.client.auth.currentUser != null;
+      context.go(signedIn ? '/home' : '/welcome');
     });
   }
 

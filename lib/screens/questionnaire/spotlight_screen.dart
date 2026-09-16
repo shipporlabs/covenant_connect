@@ -4,8 +4,19 @@ import '../../data/mock_data.dart';
 import '../../theme/app_colors.dart';
 import '../../theme/app_dimens.dart';
 import '../../theme/app_text_styles.dart';
+import '../../utils/questionnaire_store.dart';
 import '../../widgets/app_button.dart';
 import '../../widgets/app_card.dart';
+
+/// This app only has the design for step 4 of 7 ("What are you praying
+/// towards in the next season?"), so that's the only step implemented.
+/// A real build would repeat this same pattern — render the step,
+/// record the answer in [QuestionnaireStore], advance — for the other
+/// six, then land here on "Continue" for the last one.
+///
+/// The answer is *not* written anywhere yet: per §1 of the integration
+/// guide, questionnaire answers are only persisted once they ride along
+/// as Supabase user metadata on sign-up (see SignUpScreen).
 
 class SpotlightScreen extends StatefulWidget {
   const SpotlightScreen({super.key});
@@ -96,7 +107,13 @@ class _SpotlightScreenState extends State<SpotlightScreen> {
                 style: AppTextStyles.secondary(),
               ),
               const SizedBox(height: AppDimens.space4),
-              PrimaryButton(label: 'Continue', onPressed: () => context.go('/home')),
+              PrimaryButton(
+                label: 'Continue',
+                onPressed: () {
+                  QuestionnaireStore.setAnswer('timeline_goal', MockData.questionnaireOptions[_selected]);
+                  context.push('/sign-up');
+                },
+              ),
               const SizedBox(height: AppDimens.space4),
             ],
           ),

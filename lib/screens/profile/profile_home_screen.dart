@@ -1,21 +1,55 @@
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
+import '../../config/app_config.dart';
+import '../../models/profile.dart';
+import '../../repositories/auth_repository.dart';
+import '../../repositories/profile_repository.dart';
+import '../../services/backend_error.dart';
 import '../../theme/app_colors.dart';
 import '../../theme/app_dimens.dart';
 import '../../theme/app_text_styles.dart';
 import '../../widgets/app_card.dart';
-import '../../widgets/avatar_placeholder.dart';
+import '../../widgets/member_avatar.dart';
 
-/// Design reference note: the uploaded "13-profile-settings.svg" could not
-/// be read (it wasn't decoded as an image and wasn't present on disk), so
-/// this screen and ProfileSettingsScreen were built to match the visual
-/// language of the other 10 screens rather than traced from that file.
-/// Swap in the real layout once you can share it as a PNG/JPG.
-class ProfileHomeScreen extends StatelessWidget {
+class ProfileHomeScreen extends StatefulWidget {
   const ProfileHomeScreen({super.key});
 
   @override
+  State<ProfileHomeScreen> createState() => _ProfileHomeScreenState();
+}
+
+class _ProfileHomeScreenState extends State<ProfileHomeScreen> {
+  final _authRepository = AuthRepository();
+  final _profileRepository = ProfileRepository();
+  Profile? _profile;
+  bool _loading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    setState(() => _loading = true);
+    try {
+      final profile = await _profileRepository.myProfile();
+      if (mounted) setState(() => _profile = profile);
+    } catch (error) {
+      if (mounted) BackendError.showSnackBar(context, error);
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _signOut() async {
+    await _authRepository.signOut();
+    if (mounted) context.go('/welcome');
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final profile = _profile;
     return Scaffold(
       backgroundColor: AppColors.inkDeep,
       body: SafeArea(
@@ -25,27 +59,41 @@ class ProfileHomeScreen extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               const SizedBox(height: AppDimens.space4),
-              Row(
-                children: [
-                  SizedBox(width: 64, height: 64, child: AvatarPlaceholder(borderRadius: AppDimens.radiusCard)),
-                  const SizedBox(width: AppDimens.space4),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text('Grace Adaeze', style: AppTextStyles.displaySmall()),
-                        const SizedBox(height: 2),
-                        Text('Lagos, Nigeria · Silver member', style: AppTextStyles.secondary()),
-                      ],
+              if (_loading)
+                const Center(child: CircularProgressIndicator(color: AppColors.lime))
+              else
+                Row(
+                  children: [
+                    SizedBox(
+                      width: 64,
+                      height: 64,
+                      child: MemberAvatar(
+                        storagePath: profile?.photoUrl,
+                        bucket: AppConfig.bucketProfilePhotos,
+                        borderRadius: AppDimens.radiusCard,
+                      ),
                     ),
-                  ),
-                ],
-              ),
+                    const SizedBox(width: AppDimens.space4),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(profile?.name ?? 'Member', style: AppTextStyles.displaySmall()),
+                          const SizedBox(height: 2),
+                          Text(
+                            '${profile?.location ?? ''} · ${profile?.displayTier ?? 'Seeker'} member',
+                            style: AppTextStyles.secondary(),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
               const SizedBox(height: AppDimens.space8),
               _MenuTile(
                 icon: Icons.workspace_premium_outlined,
                 title: 'Membership',
-                subtitle: 'You are on Silver',
+                subtitle: 'You are on ${profile?.displayTier ?? 'Seeker'}',
                 onTap: () => context.push('/profile/membership'),
               ),
               const SizedBox(height: AppDimens.space3),
@@ -72,7 +120,7 @@ class ProfileHomeScreen extends StatelessWidget {
               const Spacer(),
               Center(
                 child: TextButton(
-                  onPressed: () => context.go('/welcome'),
+                  onPressed: _signOut,
                   child: Text('Sign out', style: AppTextStyles.bodyBold(color: AppColors.alert)),
                 ),
               ),
