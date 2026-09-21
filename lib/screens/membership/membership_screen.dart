@@ -22,6 +22,7 @@ class _MembershipScreenState extends State<MembershipScreen> {
   List<MembershipPlan> _plans = [];
   bool _loading = true;
   bool _upgrading = false;
+  bool _annual = false;
 
   @override
   void initState() {
@@ -32,13 +33,19 @@ class _MembershipScreenState extends State<MembershipScreen> {
   Future<void> _load() async {
     setState(() => _loading = true);
     try {
-      final plans = await _repository.fetchPlans();
+      final plans = await _repository.fetchPlans(annual: _annual);
       if (mounted) setState(() => _plans = plans);
     } catch (error) {
       if (mounted) BackendError.showSnackBar(context, error);
     } finally {
       if (mounted) setState(() => _loading = false);
     }
+  }
+
+  Future<void> _setAnnual(bool annual) async {
+    if (_annual == annual) return;
+    setState(() => _annual = annual);
+    await _load();
   }
 
   Future<void> _upgrade(String tier) async {
@@ -97,10 +104,37 @@ class _MembershipScreenState extends State<MembershipScreen> {
                         ),
                       ],
                     ),
+                    const SizedBox(height: AppDimens.space2),
+                    Text('Choose how you want to be introduced', style: AppTextStyles.secondary()),
                     const SizedBox(height: AppDimens.space4),
-                    Text(
-                      'Choose the plan that matches how seriously you are praying about this season.',
-                      style: AppTextStyles.body(),
+                    Row(
+                      children: [
+                        GestureDetector(
+                          onTap: () => _setAnnual(false),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: AppDimens.space4, vertical: AppDimens.space2),
+                            decoration: BoxDecoration(
+                              color: !_annual ? AppColors.lime : AppColors.cardFillDark,
+                              borderRadius: BorderRadius.circular(AppDimens.radiusPill),
+                              border: !_annual ? null : Border.all(color: AppColors.cardBorderDark, width: AppDimens.borderWidth),
+                            ),
+                            child: Text('Monthly', style: AppTextStyles.label(color: !_annual ? AppColors.ink : AppColors.cream)),
+                          ),
+                        ),
+                        const SizedBox(width: AppDimens.space2),
+                        GestureDetector(
+                          onTap: () => _setAnnual(true),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: AppDimens.space4, vertical: AppDimens.space2),
+                            decoration: BoxDecoration(
+                              color: _annual ? AppColors.lime : AppColors.cardFillDark,
+                              borderRadius: BorderRadius.circular(AppDimens.radiusPill),
+                              border: _annual ? null : Border.all(color: AppColors.cardBorderDark, width: AppDimens.borderWidth),
+                            ),
+                            child: Text('Annual · 2 months free', style: AppTextStyles.label(color: _annual ? AppColors.ink : AppColors.cream)),
+                          ),
+                        ),
+                      ],
                     ),
                     const SizedBox(height: AppDimens.space6),
                     for (final plan in _plans)
@@ -123,9 +157,11 @@ class _MembershipScreenState extends State<MembershipScreen> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text('7-day Gold Pass', style: AppTextStyles.bodyBold()),
+                          Text('ONE-OFF · NO RENEWAL', style: AppTextStyles.label(color: AppColors.lime)),
+                          const SizedBox(height: AppDimens.space2),
+                          Text('7-Day Gold Pass', style: AppTextStyles.displaySmall().copyWith(fontSize: 15)),
                           const SizedBox(height: 2),
-                          Text('One per member. Returns to your current plan after.', style: AppTextStyles.secondary()),
+                          Text('Try verified-only matching for a week. Once per member.', style: AppTextStyles.secondary()),
                         ],
                       ),
                     ),

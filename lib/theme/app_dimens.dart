@@ -18,6 +18,7 @@ class AppDimens {
   static const double space2 = rhythm * 2; // 10.7
   static const double space3 = rhythm * 3; // 16.0
   static const double space4 = rhythm * 4; // 21.3
+  static const double space5 = rhythm * 5; // 26.7
   static const double space6 = rhythm * 6; // 32.0
   static const double space8 = rhythm * 8; // 42.7
   static const double space10 = rhythm * 10; // 53.3

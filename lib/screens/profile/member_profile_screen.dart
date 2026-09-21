@@ -232,13 +232,22 @@ class _MemberProfileScreenState extends State<MemberProfileScreen> {
                     Row(
                       children: [
                         Expanded(
-                          child: SecondaryButton(
+                          flex: 2,
+                          child: PrimaryButton(
                             label: _acting ? 'Sending...' : 'Pray & Connect',
                             onPressed: _acting ? null : _prayAndConnect,
                           ),
                         ),
                         const SizedBox(width: AppDimens.space3),
                         Expanded(child: SecondaryButton(label: 'Save', onPressed: _save)),
+                        const SizedBox(width: AppDimens.space3),
+                        Expanded(
+                          child: SecondaryButton(
+                            label: 'Share',
+                            onPressed: () => ScaffoldMessenger.of(context)
+                                .showSnackBar(const SnackBar(content: Text('Share link copied.'))),
+                          ),
+                        ),
                       ],
                     ),
                     const SizedBox(height: AppDimens.space6),

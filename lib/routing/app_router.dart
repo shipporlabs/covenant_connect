@@ -8,14 +8,32 @@ import '../screens/onboarding/welcome_screen.dart';
 import '../screens/auth/sign_in_screen.dart';
 import '../screens/auth/sign_up_screen.dart';
 import '../screens/auth/confirm_pending_screen.dart';
+import '../screens/auth/forgot_password_screen.dart';
+import '../screens/auth/reset_link_sent_screen.dart';
 import '../screens/auth/reset_password_screen.dart';
 import '../screens/questionnaire/spotlight_screen.dart';
+import '../screens/questionnaire/spotlight_welcome_screen.dart';
+import '../screens/home/home_dashboard_screen.dart';
 import '../screens/events/events_screen.dart';
+import '../screens/events/event_detail_screen.dart';
+import '../screens/events/event_confirmed_screen.dart';
 import '../screens/browse/browse_screen.dart';
 import '../screens/profile/member_profile_screen.dart';
 import '../screens/chat/chat_list_screen.dart';
 import '../screens/chat/conversation_screen.dart';
 import '../screens/sound/sound_screen.dart';
+import '../screens/community/community_hub_screen.dart';
+import '../screens/community/love_stories_screen.dart';
+import '../screens/community/ask_learn_screen.dart';
+import '../screens/community/daily_wisdom_screen.dart';
+import '../screens/sound/sound_detail_screen.dart';
+import '../screens/sound/now_playing_screen.dart';
+import '../screens/sparks/sparks_screen.dart';
+import '../screens/sparks/spark_detail_screen.dart';
+import '../screens/sparks/send_spark_screen.dart';
+import '../screens/sparks/spark_sent_screen.dart';
+import '../screens/sparks/spark_orders_screen.dart';
+import '../screens/notifications/notifications_screen.dart';
 import '../screens/profile/profile_home_screen.dart';
 import '../screens/membership/membership_screen.dart';
 import '../screens/settings/profile_settings_screen.dart';
@@ -23,8 +41,8 @@ import '../widgets/app_bottom_nav.dart';
 
 /// Root navigator key — used by routes that must escape the bottom-nav
 /// shell entirely (splash, onboarding, auth, questionnaire, the
-/// full-screen conversation view, and settings all hide the bottom nav
-/// per the design).
+/// full-screen conversation view, notifications, and settings all hide
+/// the bottom nav per the design).
 final rootNavigatorKey = GlobalKey<NavigatorState>();
 
 /// Screens reachable without a session. Everything else redirects to
@@ -36,7 +54,10 @@ const _publicPaths = {
   '/sign-in',
   '/sign-up',
   '/questionnaire',
+  '/questionnaire/welcome',
   '/auth/confirm-pending',
+  '/auth/forgot-password',
+  '/auth/reset-link-sent',
   '/auth/reset-password',
 };
 
@@ -99,6 +120,16 @@ final GoRouter appRouter = GoRouter(
       builder: (context, state) => ConfirmPendingScreen(email: state.extra as String?),
     ),
     GoRoute(
+      path: '/auth/forgot-password',
+      parentNavigatorKey: rootNavigatorKey,
+      builder: (context, state) => const ForgotPasswordScreen(),
+    ),
+    GoRoute(
+      path: '/auth/reset-link-sent',
+      parentNavigatorKey: rootNavigatorKey,
+      builder: (context, state) => ResetLinkSentScreen(email: state.extra as String?),
+    ),
+    GoRoute(
       path: '/auth/reset-password',
       parentNavigatorKey: rootNavigatorKey,
       builder: (context, state) => const ResetPasswordScreen(),
@@ -107,23 +138,31 @@ final GoRouter appRouter = GoRouter(
       path: '/questionnaire',
       parentNavigatorKey: rootNavigatorKey,
       builder: (context, state) => const SpotlightScreen(),
+      routes: [
+        GoRoute(
+          path: 'welcome',
+          parentNavigatorKey: rootNavigatorKey,
+          builder: (context, state) => const SpotlightWelcomeScreen(),
+        ),
+      ],
     ),
 
-    // The 5-tab shell. Each branch keeps its own navigation stack so
-    // pushing a detail screen (e.g. a member profile from Browse) still
-    // shows the bottom nav underneath, exactly like the source designs.
+    // The 5-tab shell: Home / Matches / Chats / Community / Profile. Each
+    // branch keeps its own navigation stack so pushing a detail screen
+    // (e.g. a member profile from Matches) still shows the bottom nav
+    // underneath, exactly like the source designs.
     StatefulShellRoute.indexedStack(
       builder: (context, state, navigationShell) => _AppShell(navigationShell: navigationShell),
       branches: [
         StatefulShellBranch(
           routes: [
-            GoRoute(path: '/home', builder: (context, state) => const EventsScreen()),
+            GoRoute(path: '/home', builder: (context, state) => const HomeDashboardScreen()),
           ],
         ),
         StatefulShellBranch(
           routes: [
             GoRoute(
-              path: '/browse',
+              path: '/matches',
               builder: (context, state) => const BrowseScreen(),
               routes: [
                 GoRoute(
@@ -141,7 +180,66 @@ final GoRouter appRouter = GoRouter(
         ),
         StatefulShellBranch(
           routes: [
-            GoRoute(path: '/sound', builder: (context, state) => const SoundScreen()),
+            GoRoute(
+              path: '/community',
+              builder: (context, state) => const CommunityHubScreen(),
+              routes: [
+                GoRoute(path: 'love-stories', builder: (context, state) => const LoveStoriesScreen()),
+                GoRoute(
+                  path: 'events',
+                  builder: (context, state) => const EventsScreen(),
+                  routes: [
+                    GoRoute(
+                      path: ':id',
+                      builder: (context, state) => EventDetailScreen(eventId: state.pathParameters['id']!),
+                      routes: [
+                        GoRoute(
+                          path: 'confirmed',
+                          builder: (context, state) => EventConfirmedScreen(eventId: state.pathParameters['id']!),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+                GoRoute(
+                  path: 'sound',
+                  builder: (context, state) => const SoundScreen(),
+                  routes: [
+                    GoRoute(
+                      path: 'now-playing/:id',
+                      builder: (context, state) => NowPlayingScreen(soundId: state.pathParameters['id']!),
+                    ),
+                    GoRoute(
+                      path: ':id',
+                      builder: (context, state) => SoundDetailScreen(soundId: state.pathParameters['id']!),
+                    ),
+                  ],
+                ),
+                GoRoute(path: 'ask-and-learn', builder: (context, state) => const AskLearnScreen()),
+                GoRoute(path: 'daily-wisdom', builder: (context, state) => const DailyWisdomScreen()),
+                GoRoute(
+                  path: 'sparks',
+                  builder: (context, state) => const SparksScreen(),
+                  routes: [
+                    GoRoute(path: 'orders', builder: (context, state) => const SparkOrdersScreen()),
+                    GoRoute(
+                      path: 'sent/:orderId',
+                      builder: (context, state) => SparkSentScreen(orderId: state.pathParameters['orderId']!),
+                    ),
+                    GoRoute(
+                      path: ':id',
+                      builder: (context, state) => SparkDetailScreen(sparkId: state.pathParameters['id']!),
+                      routes: [
+                        GoRoute(
+                          path: 'send',
+                          builder: (context, state) => SendSparkScreen(sparkId: state.pathParameters['id']!),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ],
+            ),
           ],
         ),
         StatefulShellBranch(
@@ -159,11 +257,16 @@ final GoRouter appRouter = GoRouter(
     ),
 
     // Escapes the shell — matches the design, which shows no bottom nav
-    // once you're inside a conversation or the settings screen.
+    // once you're inside a conversation, notifications, or settings.
     GoRoute(
       path: '/chats/:id',
       parentNavigatorKey: rootNavigatorKey,
       builder: (context, state) => ConversationScreen(conversationId: state.pathParameters['id']!),
+    ),
+    GoRoute(
+      path: '/notifications',
+      parentNavigatorKey: rootNavigatorKey,
+      builder: (context, state) => const NotificationsScreen(),
     ),
     GoRoute(
       path: '/profile/settings',

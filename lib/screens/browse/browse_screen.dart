@@ -77,8 +77,8 @@ class _BrowseScreenState extends State<BrowseScreen> {
             children: [
               const SizedBox(height: AppDimens.space3),
               ScreenHeader(
-                title: "Today's spotlight",
-                subtitle: _loading ? 'Loading...' : '${_candidates.length} curated for you today',
+                title: 'Browse members',
+                subtitle: _loading ? 'Loading...' : 'Shuffled fresh every visit',
               ),
               const SizedBox(height: AppDimens.space4),
               Row(
@@ -167,7 +167,7 @@ class _BrowseScreenState extends State<BrowseScreen> {
                               itemBuilder: (context, i) {
                                 final m = members[i];
                                 return GestureDetector(
-                                  onTap: () => context.push('/browse/member/${m.key}'),
+                                  onTap: () => context.push('/matches/member/${m.key}'),
                                   child: ClipRRect(
                                     borderRadius: BorderRadius.circular(AppDimens.radiusCard),
                                     child: Container(
@@ -190,8 +190,33 @@ class _BrowseScreenState extends State<BrowseScreen> {
                                             child: Column(
                                               crossAxisAlignment: CrossAxisAlignment.start,
                                               children: [
-                                                Text('${m.name ?? 'Member'}${m.age != null ? ', ${m.age}' : ''}',
-                                                    style: AppTextStyles.bodyBold()),
+                                                Row(
+                                                  children: [
+                                                    Expanded(
+                                                      child: Text(
+                                                        '${m.name ?? 'Member'}${m.age != null ? ', ${m.age}' : ''}',
+                                                        style: AppTextStyles.bodyBold(),
+                                                        maxLines: 1,
+                                                        overflow: TextOverflow.ellipsis,
+                                                      ),
+                                                    ),
+                                                    GestureDetector(
+                                                      onTap: () async {
+                                                        if (m.profileId == null) return;
+                                                        try {
+                                                          await _repository.saveMatch(m.profileId!);
+                                                          if (mounted) {
+                                                            ScaffoldMessenger.of(context)
+                                                                .showSnackBar(const SnackBar(content: Text('Saved.')));
+                                                          }
+                                                        } catch (error) {
+                                                          if (mounted) BackendError.showSnackBar(context, error);
+                                                        }
+                                                      },
+                                                      child: const Icon(Icons.favorite_border, size: 16, color: AppColors.lime),
+                                                    ),
+                                                  ],
+                                                ),
                                                 const SizedBox(height: 2),
                                                 Text(
                                                   [m.location, m.maritalStatus].whereType<String>().join(' · '),

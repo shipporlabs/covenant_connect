@@ -10,10 +10,10 @@ class NavItemData {
 }
 
 const List<NavItemData> kNavItems = [
-  NavItemData(icon: Icons.favorite_border, label: 'Home'),
-  NavItemData(icon: Icons.grid_view_rounded, label: 'Browse'),
+  NavItemData(icon: Icons.home_outlined, label: 'Home'),
+  NavItemData(icon: Icons.favorite_border, label: 'Matches'),
   NavItemData(icon: Icons.chat_bubble_outline, label: 'Chats'),
-  NavItemData(icon: Icons.play_circle_outline, label: 'Sound'),
+  NavItemData(icon: Icons.groups_outlined, label: 'Community'),
   NavItemData(icon: Icons.person_outline, label: 'Profile'),
 ];
 

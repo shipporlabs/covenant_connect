@@ -49,23 +49,6 @@ class _SignInScreenState extends State<SignInScreen> {
     }
   }
 
-  Future<void> _forgotPassword() async {
-    if (_email.text.trim().isEmpty) {
-      BackendError.showSnackBar(context, StateError('Enter your email address first.'));
-      return;
-    }
-    try {
-      await _authRepository.sendPasswordResetEmail(_email.text.trim());
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Password reset email sent.')),
-        );
-      }
-    } catch (error) {
-      if (mounted) BackendError.showSnackBar(context, error);
-    }
-  }
-
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -87,7 +70,7 @@ class _SignInScreenState extends State<SignInScreen> {
               const SizedBox(height: AppDimens.space8),
               Text('Welcome back', style: AppTextStyles.displayMedium()),
               const SizedBox(height: AppDimens.space2),
-              Text("Sign in to see today's introductions.", style: AppTextStyles.secondary()),
+              Text('Sign in to continue your journey', style: AppTextStyles.secondary()),
               const SizedBox(height: AppDimens.space6),
               AppTextField(label: 'Email address', controller: _email, keyboardType: TextInputType.emailAddress),
               const SizedBox(height: AppDimens.space4),
@@ -96,7 +79,7 @@ class _SignInScreenState extends State<SignInScreen> {
               Align(
                 alignment: Alignment.centerRight,
                 child: TextButton(
-                  onPressed: _submitting ? null : _forgotPassword,
+                  onPressed: _submitting ? null : () => context.push('/auth/forgot-password'),
                   child: Text('Forgot password?', style: AppTextStyles.bodyBold(color: AppColors.lime)),
                 ),
               ),

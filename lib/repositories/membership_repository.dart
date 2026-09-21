@@ -19,7 +19,15 @@ class MembershipRepository {
   /// pricing rows are readable and keyed by tier name. Adjust the column
   /// lookups if the actual shape differs once you can see
   /// `src/integrations/supabase/types.ts`.
-  Future<List<MembershipPlan>> fetchPlans() async {
+  ///
+  /// [annual] toggles the "Annual · 2 months free" pricing shown in
+  /// "20-membership" — the guide never mentions a separate annual price
+  /// column, so this assumes `price_ngn_annual` alongside `price_ngn` and
+  /// falls back to 10x the monthly price (= "2 months free") when that
+  /// column is absent, purely as a display computation. Confirm the real
+  /// column (or whether annual billing is even server-supported yet)
+  /// before wiring `startCheckout` to send a billing-period parameter.
+  Future<List<MembershipPlan>> fetchPlans({bool annual = false}) async {
     final rows = await _client.from('platform_settings').select().inFilter('tier', _tierOrder);
     final byTier = {for (final r in (rows as List).cast<Map<String, dynamic>>()) r['tier'] as String: r};
 
@@ -37,10 +45,20 @@ class MembershipRepository {
 
     return _tierOrder.map((tier) {
       final row = byTier[tier];
-      final price = row?['price_ngn'];
+      final monthlyPrice = row?['price_ngn'];
+      final annualPrice = row?['price_ngn_annual'];
+      String price;
+      if (monthlyPrice == null || monthlyPrice == 0) {
+        price = 'Free';
+      } else if (annual) {
+        final effectiveAnnual = annualPrice ?? (monthlyPrice as num) * 10;
+        price = 'NGN ${_formatMoney(effectiveAnnual)}/yr';
+      } else {
+        price = 'NGN ${_formatMoney(monthlyPrice)}/mo';
+      }
       return MembershipPlan(
         name: tier[0].toUpperCase() + tier.substring(1),
-        price: (price == null || price == 0) ? 'Free' : 'NGN ${_formatMoney(price)}/mo',
+        price: price,
         features: row?['features_summary'] as String? ?? '',
         mostChosen: row?['is_most_chosen'] as bool? ?? false,
         isCurrent: tier == currentTier,

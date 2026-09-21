@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
 import '../../config/app_config.dart';
 import '../../models/sound_item.dart';
+import '../../models/sound_pack.dart';
 import '../../repositories/sound_repository.dart';
 import '../../services/backend_error.dart';
 import '../../theme/app_colors.dart';
@@ -10,6 +12,11 @@ import '../../widgets/app_card.dart';
 import '../../widgets/member_avatar.dart';
 import '../../widgets/screen_header.dart';
 
+/// Revamped Covenant Sound hub: a now-playing hero (tapping it opens the
+/// full-screen player), category pills, a horizontally-scrolling "Packs"
+/// section, a "Challenges" section with joinable cards, then the teaching
+/// list. Packs/Challenges are read from assumed tables not in the
+/// original guide — see SoundPack/SoundChallenge's doc comments.
 class SoundScreen extends StatefulWidget {
   const SoundScreen({super.key});
 
@@ -23,6 +30,8 @@ class _SoundScreenState extends State<SoundScreen> {
   final _categories = const ['All', 'Worship', 'Teaching', 'Testimony', 'Packs'];
 
   List<SoundItem> _items = [];
+  List<SoundPack> _packs = [];
+  List<SoundChallenge> _challenges = [];
   bool _loading = true;
 
   @override
@@ -35,11 +44,28 @@ class _SoundScreenState extends State<SoundScreen> {
     setState(() => _loading = true);
     try {
       final items = await _repository.fetchAll();
-      if (mounted) setState(() => _items = items);
+      final packs = await _repository.fetchPacks();
+      final challenges = await _repository.fetchChallenges();
+      if (mounted) {
+        setState(() {
+          _items = items;
+          _packs = packs;
+          _challenges = challenges;
+        });
+      }
     } catch (error) {
       if (mounted) BackendError.showSnackBar(context, error);
     } finally {
       if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _joinChallenge(SoundChallenge challenge) async {
+    try {
+      await _repository.joinChallenge(challenge.id);
+      _load();
+    } catch (error) {
+      if (mounted) BackendError.showSnackBar(context, error);
     }
   }
 
@@ -64,61 +90,68 @@ class _SoundScreenState extends State<SoundScreen> {
     return Scaffold(
       backgroundColor: AppColors.inkDeep,
       body: SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: AppDimens.pageMargin),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+        child: RefreshIndicator(
+          onRefresh: _load,
+          color: AppColors.lime,
+          child: ListView(
+            padding: const EdgeInsets.symmetric(horizontal: AppDimens.pageMargin),
             children: [
               const SizedBox(height: AppDimens.space3),
               const ScreenHeader(title: 'The Covenant Sound', subtitle: 'Fresh order every day'),
               const SizedBox(height: AppDimens.space4),
               if (featured != null)
-                ClipRRect(
+                InkWell(
+                  onTap: () => context.push('/community/sound/now-playing/${featured.id}'),
                   borderRadius: BorderRadius.circular(AppDimens.radiusCard),
-                  child: Container(
-                    decoration: BoxDecoration(border: Border.all(color: AppColors.cardBorderDark, width: AppDimens.borderWidth)),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        SizedBox(
-                          height: 150,
-                          width: double.infinity,
-                          child: Stack(
-                            children: [
-                              Positioned.fill(
-                                child: MemberAvatar(
-                                  storagePath: featured.thumbnailStoragePath,
-                                  bucket: AppConfig.bucketSoundThumbnails,
-                                ),
-                              ),
-                              Center(
-                                child: Container(
-                                  width: 48,
-                                  height: 48,
-                                  decoration: BoxDecoration(
-                                    shape: BoxShape.circle,
-                                    border: Border.all(color: AppColors.lime, width: 1.5),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(AppDimens.radiusCard),
+                    child: Container(
+                      decoration: BoxDecoration(border: Border.all(color: AppColors.cardBorderDark, width: AppDimens.borderWidth)),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          SizedBox(
+                            height: 150,
+                            width: double.infinity,
+                            child: Stack(
+                              children: [
+                                Positioned.fill(
+                                  child: MemberAvatar(
+                                    storagePath: featured.thumbnailStoragePath,
+                                    bucket: AppConfig.bucketSoundThumbnails,
                                   ),
-                                  child: const Icon(Icons.play_arrow, color: AppColors.lime, size: 22),
                                 ),
-                              ),
-                            ],
+                                Center(
+                                  child: Container(
+                                    width: 48,
+                                    height: 48,
+                                    decoration: BoxDecoration(
+                                      shape: BoxShape.circle,
+                                      border: Border.all(color: AppColors.lime, width: 1.5),
+                                    ),
+                                    child: const Icon(Icons.play_arrow, color: AppColors.lime, size: 22),
+                                  ),
+                                ),
+                              ],
+                            ),
                           ),
-                        ),
-                        Container(
-                          width: double.infinity,
-                          color: AppColors.ink,
-                          padding: const EdgeInsets.all(AppDimens.space4),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(featured.title, style: AppTextStyles.bodyBold()),
-                              const SizedBox(height: 2),
-                              Text('${featured.category} · ${featured.duration}', style: AppTextStyles.secondary()),
-                            ],
+                          Container(
+                            width: double.infinity,
+                            color: AppColors.ink,
+                            padding: const EdgeInsets.all(AppDimens.space4),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text('NOW PLAYING', style: AppTextStyles.label(color: AppColors.lime)),
+                                const SizedBox(height: 4),
+                                Text(featured.title, style: AppTextStyles.bodyBold()),
+                                const SizedBox(height: 2),
+                                Text('${featured.category} · ${featured.duration}', style: AppTextStyles.secondary()),
+                              ],
+                            ),
                           ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
                   ),
                 ),
@@ -135,74 +168,145 @@ class _SoundScreenState extends State<SoundScreen> {
                   ),
                 ),
               ),
-              const SizedBox(height: AppDimens.space4),
-              Expanded(
-                child: items.isEmpty
-                    ? Center(child: Text('Nothing here yet.', style: AppTextStyles.secondary()))
-                    : RefreshIndicator(
-                        onRefresh: _load,
-                        color: AppColors.lime,
-                        child: ListView.separated(
-                          itemCount: items.length,
-                          separatorBuilder: (_, __) => const SizedBox(height: AppDimens.space3),
-                          itemBuilder: (context, i) {
-                            final item = items[i];
-                            return AppCard(
-                              onTap: () {},
-                              child: Row(
-                                children: [
-                                  SizedBox(
-                                    width: 46,
-                                    height: 46,
-                                    child: MemberAvatar(
-                                      storagePath: item.thumbnailStoragePath,
-                                      bucket: AppConfig.bucketSoundThumbnails,
-                                      borderRadius: AppDimens.radiusCard,
-                                    ),
-                                  ),
-                                  const SizedBox(width: AppDimens.space3),
-                                  Expanded(
-                                    child: Column(
-                                      crossAxisAlignment: CrossAxisAlignment.start,
-                                      children: [
-                                        Text(item.title, style: AppTextStyles.bodyBold()),
-                                        const SizedBox(height: 2),
-                                        Text('${item.category} · ${item.duration}', style: AppTextStyles.secondary()),
-                                      ],
-                                    ),
-                                  ),
-                                  GestureDetector(
-                                    onTap: () async {
-                                      try {
-                                        await _repository.toggleLike(item.id, liked: !item.liked);
-                                        await _load();
-                                      } catch (error) {
-                                        if (mounted) BackendError.showSnackBar(context, error);
-                                      }
-                                    },
-                                    child: Icon(
-                                      item.liked ? Icons.favorite : Icons.favorite_border,
-                                      color: item.liked ? AppColors.lime : AppColors.muted,
-                                      size: 20,
-                                    ),
-                                  ),
-                                  const SizedBox(width: AppDimens.space3),
-                                  Container(
-                                    width: 34,
-                                    height: 34,
-                                    decoration: BoxDecoration(
-                                      shape: BoxShape.circle,
-                                      border: Border.all(color: AppColors.lime, width: 1.2),
-                                    ),
-                                    child: const Icon(Icons.play_arrow, color: AppColors.lime, size: 16),
-                                  ),
-                                ],
-                              ),
-                            );
-                          },
+              if (_packs.isNotEmpty) ...[
+                const SizedBox(height: AppDimens.space5),
+                Text('PACKS', style: AppTextStyles.label(color: AppColors.muted)),
+                const SizedBox(height: AppDimens.space2),
+                SizedBox(
+                  height: 96,
+                  child: ListView.separated(
+                    scrollDirection: Axis.horizontal,
+                    itemCount: _packs.length,
+                    separatorBuilder: (_, __) => const SizedBox(width: AppDimens.space3),
+                    itemBuilder: (context, i) {
+                      final pack = _packs[i];
+                      return Container(
+                        width: 160,
+                        padding: const EdgeInsets.all(AppDimens.space3),
+                        decoration: BoxDecoration(
+                          color: AppColors.cardFillDark,
+                          borderRadius: BorderRadius.circular(AppDimens.radiusCard),
+                          border: Border.all(color: AppColors.cardBorderDark, width: AppDimens.borderWidth),
                         ),
-                      ),
-              ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(pack.title, style: AppTextStyles.bodyBold().copyWith(fontSize: 13), maxLines: 2, overflow: TextOverflow.ellipsis),
+                            const Spacer(),
+                            if (pack.trackCount != null) Text('${pack.trackCount} tracks', style: AppTextStyles.secondary()),
+                          ],
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              ],
+              if (_challenges.isNotEmpty) ...[
+                const SizedBox(height: AppDimens.space5),
+                Text('CHALLENGES', style: AppTextStyles.label(color: AppColors.muted)),
+                const SizedBox(height: AppDimens.space2),
+                for (final challenge in _challenges) ...[
+                  Container(
+                    width: double.infinity,
+                    margin: const EdgeInsets.only(bottom: AppDimens.space2),
+                    padding: const EdgeInsets.all(AppDimens.space3),
+                    decoration: BoxDecoration(
+                      color: AppColors.cardFillDark,
+                      borderRadius: BorderRadius.circular(AppDimens.radiusCard),
+                      border: Border.all(color: AppColors.cardBorderDark, width: AppDimens.borderWidth),
+                    ),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(challenge.title, style: AppTextStyles.bodyBold()),
+                              if (challenge.participantCount != null)
+                                Text('${challenge.participantCount} joined', style: AppTextStyles.secondary()),
+                            ],
+                          ),
+                        ),
+                        SizedBox(
+                          width: 90,
+                          child: OutlinedButton(
+                            onPressed: challenge.joined ? null : () => _joinChallenge(challenge),
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: AppColors.lime,
+                              side: const BorderSide(color: AppColors.lime),
+                              padding: const EdgeInsets.symmetric(vertical: 6),
+                            ),
+                            child: Text(challenge.joined ? 'Joined' : 'Join', style: AppTextStyles.label(color: AppColors.lime)),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ],
+              const SizedBox(height: AppDimens.space5),
+              if (items.isEmpty)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: AppDimens.space6),
+                  child: Center(child: Text('Nothing here yet.', style: AppTextStyles.secondary())),
+                )
+              else
+                for (final item in items) ...[
+                  AppCard(
+                    onTap: () => context.push('/community/sound/${item.id}'),
+                    margin: const EdgeInsets.only(bottom: AppDimens.space3),
+                    child: Row(
+                      children: [
+                        SizedBox(
+                          width: 46,
+                          height: 46,
+                          child: MemberAvatar(
+                            storagePath: item.thumbnailStoragePath,
+                            bucket: AppConfig.bucketSoundThumbnails,
+                            borderRadius: AppDimens.radiusCard,
+                          ),
+                        ),
+                        const SizedBox(width: AppDimens.space3),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(item.title, style: AppTextStyles.bodyBold()),
+                              const SizedBox(height: 2),
+                              Text('${item.category} · ${item.duration}', style: AppTextStyles.secondary()),
+                            ],
+                          ),
+                        ),
+                        GestureDetector(
+                          onTap: () async {
+                            try {
+                              await _repository.toggleLike(item.id, liked: !item.liked);
+                              await _load();
+                            } catch (error) {
+                              if (mounted) BackendError.showSnackBar(context, error);
+                            }
+                          },
+                          child: Icon(
+                            item.liked ? Icons.favorite : Icons.favorite_border,
+                            color: item.liked ? AppColors.lime : AppColors.muted,
+                            size: 20,
+                          ),
+                        ),
+                        const SizedBox(width: AppDimens.space3),
+                        Container(
+                          width: 34,
+                          height: 34,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            border: Border.all(color: AppColors.lime, width: 1.2),
+                          ),
+                          child: const Icon(Icons.play_arrow, color: AppColors.lime, size: 16),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              const SizedBox(height: AppDimens.space6),
             ],
           ),
         ),

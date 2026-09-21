@@ -1,5 +1,5 @@
 import 'package:flutter/material.dart';
-import '../../config/app_config.dart';
+import 'package:go_router/go_router.dart';
 import '../../models/community_event.dart';
 import '../../repositories/events_repository.dart';
 import '../../services/backend_error.dart';
@@ -7,11 +7,12 @@ import '../../theme/app_colors.dart';
 import '../../theme/app_dimens.dart';
 import '../../theme/app_text_styles.dart';
 import '../../widgets/app_button.dart';
-import '../../widgets/member_avatar.dart';
-import '../../widgets/screen_header.dart';
 
-/// Matches image 9. In the source design this screen is what the "Home"
-/// tab lands on, so it's wired to bottom-nav index 0 in the router.
+/// Matches "events" list design: Upcoming / Live / Past tabs, a featured
+/// hero card for the next event, then a compact list of the rest. Reached
+/// from the Community hub's "Events" tile (/community/events). Tapping
+/// any event pushes EventDetailScreen, which is where RSVP now happens —
+/// so this screen no longer RSVPs inline.
 class EventsScreen extends StatefulWidget {
   const EventsScreen({super.key});
 
@@ -22,11 +23,11 @@ class EventsScreen extends StatefulWidget {
 class _EventsScreenState extends State<EventsScreen> {
   final _repository = EventsRepository();
   int _tab = 0;
-  final _tabs = const ['Upcoming', 'My RSVPs', 'Past'];
+  final _tabs = const ['Upcoming', 'Live', 'Past'];
 
-  List<CommunityEvent> _events = [];
+  List<CommunityEvent> _upcoming = [];
+  List<CommunityEvent> _past = [];
   bool _loading = true;
-  final Set<String> _busyEventIds = {};
 
   @override
   void initState() {
@@ -37,8 +38,12 @@ class _EventsScreenState extends State<EventsScreen> {
   Future<void> _load() async {
     setState(() => _loading = true);
     try {
-      final events = await _repository.upcomingEvents();
-      if (mounted) setState(() => _events = events);
+      final upcoming = await _repository.upcomingEvents();
+      if (mounted) setState(() => _upcoming = upcoming);
+      if (_tab == 2) {
+        final past = await _repository.pastEvents();
+        if (mounted) setState(() => _past = past);
+      }
     } catch (error) {
       if (mounted) BackendError.showSnackBar(context, error);
     } finally {
@@ -46,31 +51,30 @@ class _EventsScreenState extends State<EventsScreen> {
     }
   }
 
-  Future<void> _toggleRsvp(CommunityEvent event) async {
-    setState(() => _busyEventIds.add(event.id));
-    try {
-      if (event.rsvped) {
-        await _repository.cancelRsvp(event.id);
-      } else {
-        await _repository.rsvp(event.id);
+  Future<void> _selectTab(int i) async {
+    setState(() => _tab = i);
+    if (i == 2 && _past.isEmpty) {
+      try {
+        final past = await _repository.pastEvents();
+        if (mounted) setState(() => _past = past);
+      } catch (error) {
+        if (mounted) BackendError.showSnackBar(context, error);
       }
-      await _load();
-    } catch (error) {
-      if (mounted) BackendError.showSnackBar(context, error);
-    } finally {
-      if (mounted) setState(() => _busyEventIds.remove(event.id));
     }
   }
 
   List<CommunityEvent> get _visible {
-    if (_tab == 1) return _events.where((e) => e.rsvped).toList();
-    return _events; // "Past" (_tab == 2) isn't covered by upcomingEvents() —
-    // wire a separate past-events query when that's needed.
+    if (_tab == 1) return _upcoming.where((e) => e.isLive).toList();
+    if (_tab == 2) return _past;
+    return _upcoming;
   }
 
   @override
   Widget build(BuildContext context) {
     final events = _visible;
+    final featured = _tab == 0 && events.isNotEmpty ? events.first : null;
+    final rest = featured == null ? events : events.skip(1).toList();
+
     return Scaffold(
       backgroundColor: AppColors.inkDeep,
       body: SafeArea(
@@ -80,7 +84,23 @@ class _EventsScreenState extends State<EventsScreen> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               const SizedBox(height: AppDimens.space3),
-              const ScreenHeader(title: 'Community events', subtitle: 'All times West African Time'),
+              Row(
+                children: [
+                  IconButton(
+                    onPressed: () => context.pop(),
+                    icon: const Icon(Icons.chevron_left, color: AppColors.cream),
+                  ),
+                  Expanded(
+                    child: Column(
+                      children: [
+                        Text('EVENTS', style: AppTextStyles.heading()),
+                        Text('All times shown in WAT', style: AppTextStyles.secondary()),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 44),
+                ],
+              ),
               const SizedBox(height: AppDimens.space4),
               Row(
                 children: List.generate(_tabs.length, (i) {
@@ -88,7 +108,7 @@ class _EventsScreenState extends State<EventsScreen> {
                   return Padding(
                     padding: const EdgeInsets.only(right: AppDimens.space2),
                     child: GestureDetector(
-                      onTap: () => setState(() => _tab = i),
+                      onTap: () => _selectTab(i),
                       child: Container(
                         padding: const EdgeInsets.symmetric(horizontal: AppDimens.space3, vertical: AppDimens.space2),
                         decoration: BoxDecoration(
@@ -114,14 +134,17 @@ class _EventsScreenState extends State<EventsScreen> {
                         : RefreshIndicator(
                             onRefresh: _load,
                             color: AppColors.lime,
-                            child: ListView.separated(
-                              itemCount: events.length,
-                              separatorBuilder: (_, __) => const SizedBox(height: AppDimens.space4),
-                              itemBuilder: (context, i) => _EventCard(
-                                event: events[i],
-                                busy: _busyEventIds.contains(events[i].id),
-                                onToggleRsvp: () => _toggleRsvp(events[i]),
-                              ),
+                            child: ListView(
+                              children: [
+                                if (featured != null) ...[
+                                  _FeaturedEventCard(event: featured, onTap: () => context.push('/community/events/${featured.id}')),
+                                  const SizedBox(height: AppDimens.space4),
+                                ],
+                                for (final event in rest) ...[
+                                  _EventRow(event: event, onTap: () => context.push('/community/events/${event.id}')),
+                                  const SizedBox(height: AppDimens.space3),
+                                ],
+                              ],
                             ),
                           ),
               ),
@@ -133,86 +156,97 @@ class _EventsScreenState extends State<EventsScreen> {
   }
 }
 
-class _EventCard extends StatelessWidget {
-  const _EventCard({required this.event, required this.busy, required this.onToggleRsvp});
+class _FeaturedEventCard extends StatelessWidget {
+  const _FeaturedEventCard({required this.event, required this.onTap});
   final CommunityEvent event;
-  final bool busy;
-  final VoidCallback onToggleRsvp;
+  final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
-    return ClipRRect(
+    return InkWell(
+      onTap: onTap,
       borderRadius: BorderRadius.circular(AppDimens.radiusCard),
-      child: Container(
-        decoration: BoxDecoration(border: Border.all(color: AppColors.cardBorderDark, width: AppDimens.borderWidth)),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            SizedBox(
-              height: 120,
-              width: double.infinity,
-              child: Stack(
-                children: [
-                  Positioned.fill(
-                    child: MemberAvatar(storagePath: event.coverStoragePath, bucket: AppConfig.bucketEventMedia),
-                  ),
-                  if (event.rsvped || event.spacesLeft != null)
-                    Positioned(
-                      top: AppDimens.space2,
-                      left: AppDimens.space2,
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: AppDimens.space2, vertical: 3),
-                        decoration: BoxDecoration(
-                          color: event.rsvped ? AppColors.lime : AppColors.ink.withOpacity(0.85),
-                          borderRadius: BorderRadius.circular(AppDimens.radiusPill),
-                        ),
-                        child: Text(
-                          event.rsvped ? 'RSVP confirmed' : '${event.spacesLeft} spaces left',
-                          style: AppTextStyles.label(color: event.rsvped ? AppColors.ink : AppColors.cream),
-                        ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(AppDimens.radiusCard),
+        child: Container(
+          decoration: BoxDecoration(border: Border.all(color: AppColors.cardBorderDark, width: AppDimens.borderWidth)),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Container(
+                height: 150,
+                width: double.infinity,
+                color: AppColors.cardFillActive,
+                alignment: Alignment.center,
+                child: const Icon(Icons.calendar_today_outlined, color: AppColors.lime, size: 36),
+              ),
+              Container(
+                width: double.infinity,
+                color: AppColors.ink,
+                padding: const EdgeInsets.all(AppDimens.space4),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(event.title, style: AppTextStyles.displaySmall().copyWith(fontSize: 16)),
+                    const SizedBox(height: AppDimens.space1),
+                    Text(
+                      [event.dateLabel, event.isOnline ? 'Online' : null].whereType<String>().join(' · '),
+                      style: AppTextStyles.secondary(),
+                    ),
+                    if (event.attendingCount != null) ...[
+                      const SizedBox(height: 2),
+                      Text('${event.attendingCount} members attending', style: AppTextStyles.secondary(color: AppColors.lime)),
+                    ],
+                    const SizedBox(height: AppDimens.space3),
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: SizedBox(
+                        width: 130,
+                        child: PrimaryButton(label: event.rsvped ? 'View' : 'RSVP', onPressed: onTap),
                       ),
                     ),
-                ],
+                  ],
+                ),
               ),
-            ),
-            Container(
-              width: double.infinity,
-              color: AppColors.ink,
-              padding: const EdgeInsets.all(AppDimens.space4),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _EventRow extends StatelessWidget {
+  const _EventRow({required this.event, required this.onTap});
+  final CommunityEvent event;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.all(AppDimens.space3),
+        decoration: BoxDecoration(
+          color: AppColors.cardFillDark,
+          borderRadius: BorderRadius.circular(AppDimens.radiusCard),
+          border: Border.all(color: AppColors.cardBorderDark, width: AppDimens.borderWidth),
+        ),
+        child: Row(
+          children: [
+            Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(event.title, style: AppTextStyles.bodyBold().copyWith(fontSize: 12)),
-                  const SizedBox(height: AppDimens.space1),
-                  Text(event.dateLabel, style: AppTextStyles.secondary(color: AppColors.lime)),
+                  Text(event.title, style: AppTextStyles.bodyBold()),
                   const SizedBox(height: 2),
-                  Text(event.location, style: AppTextStyles.secondary()),
-                  const SizedBox(height: AppDimens.space3),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: event.rsvped
-                            ? SecondaryButton(label: 'Add to calendar', onPressed: () {})
-                            : PrimaryButton(
-                                label: busy ? '...' : 'RSVP',
-                                onPressed: busy ? null : onToggleRsvp,
-                              ),
-                      ),
-                      const SizedBox(width: AppDimens.space3),
-                      if (event.rsvped)
-                        TextButton(
-                          onPressed: busy ? null : onToggleRsvp,
-                          child: Text(busy ? '...' : 'Cancel', style: AppTextStyles.bodyBold(color: AppColors.alert)),
-                        )
-                      else
-                        TextButton(
-                          onPressed: () {},
-                          child: Text('Details', style: AppTextStyles.bodyBold(color: AppColors.lime)),
-                        ),
-                    ],
-                  ),
+                  Text(event.dateLabel, style: AppTextStyles.secondary()),
                 ],
               ),
+            ),
+            Text(
+              event.rsvped ? 'RSVP\'d' : (event.spacesLeft != null ? '${event.spacesLeft} left' : 'RSVP'),
+              style: AppTextStyles.label(color: AppColors.lime),
             ),
           ],
         ),
