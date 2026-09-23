@@ -6,7 +6,6 @@ import '../../models/message.dart';
 import '../../models/profile.dart';
 import '../../repositories/messaging_repository.dart';
 import '../../repositories/profile_repository.dart';
-import '../../repositories/spotlight_repository.dart';
 import '../../services/backend_error.dart';
 import '../../theme/app_colors.dart';
 import '../../theme/app_dimens.dart';
@@ -18,14 +17,15 @@ import '../../widgets/member_avatar.dart';
 /// behind a 3px (1dp) lime rule, own messages are right-aligned with no
 /// rule at all.
 ///
-/// [conversationId] is the `connection_requests.id` for this thread
-/// (see ChatListScreen / SpotlightRepository.myAcceptedConnections) —
-/// matching the `connection_id` assumption documented on the `Message`
-/// model.
+/// [otherProfileId] is the other member's `profiles.id` — the v2 guide
+/// confirms `messages` has no `connection_id`/thread id at all, so a
+/// "conversation" is identified purely by the two members' profile ids
+/// (see MessagingRepository.fetchMessages). This replaces the earlier
+/// `conversationId` that pointed at a `connection_requests.id`.
 class ConversationScreen extends StatefulWidget {
-  const ConversationScreen({super.key, required this.conversationId});
+  const ConversationScreen({super.key, required this.otherProfileId});
 
-  final String conversationId;
+  final String otherProfileId;
 
   @override
   State<ConversationScreen> createState() => _ConversationScreenState();
@@ -34,21 +34,19 @@ class ConversationScreen extends StatefulWidget {
 class _ConversationScreenState extends State<ConversationScreen> {
   final _messagingRepository = MessagingRepository();
   final _profileRepository = ProfileRepository();
-  final _spotlightRepository = SpotlightRepository();
   final _composeController = TextEditingController();
   final _scrollController = ScrollController();
 
   RealtimeChannel? _channel;
   List<Message> _messages = [];
   Profile? _otherProfile;
-  String? _myUserId;
+  String? _myProfileId;
   bool _loading = true;
   bool _sending = false;
 
   @override
   void initState() {
     super.initState();
-    _myUserId = Supabase.instance.client.auth.currentUser?.id;
     _load();
   }
 
@@ -56,14 +54,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
     setState(() => _loading = true);
     try {
       final myProfileId = (await _profileRepository.myProfile()).id;
-      final rows = await _spotlightRepository.myAcceptedConnections();
-      final row = rows.firstWhere(
-        (r) => r['id'].toString() == widget.conversationId,
-        orElse: () => throw StateError('Conversation not found among accepted connections.'),
-      );
-      final requesterId = row['requester_profile_id'].toString();
-      final targetId = row['target_profile_id'].toString();
-      final otherProfileId = requesterId == myProfileId ? targetId : requesterId;
+      final otherProfileId = widget.otherProfileId;
 
       final otherProfile = await _profileRepository.profileDetails(otherProfileId);
       final canSend = await _messagingRepository.canSendMessage(otherProfileId);
@@ -71,15 +62,19 @@ class _ConversationScreenState extends State<ConversationScreen> {
         BackendError.showSnackBar(context, StateError("This chat isn't open yet."));
       }
 
-      final messages = await _messagingRepository.fetchMessages(widget.conversationId);
+      final messages = await _messagingRepository.fetchMessages(otherProfileId);
 
-      _channel = _messagingRepository.subscribeToThread(widget.conversationId, (message) {
-        if (!mounted) return;
+      // Realtime only carries messages addressed to me (see
+      // MessagingRepository.subscribeToIncoming's doc comment) — filter
+      // to this specific thread's sender.
+      _channel = _messagingRepository.subscribeToIncoming(myProfileId, (message) {
+        if (!mounted || message.senderId != otherProfileId) return;
         setState(() => _messages = [..._messages, message]);
       });
 
       if (mounted) {
         setState(() {
+          _myProfileId = myProfileId;
           _otherProfile = otherProfile;
           _messages = messages;
         });
@@ -93,11 +88,27 @@ class _ConversationScreenState extends State<ConversationScreen> {
 
   Future<void> _send() async {
     final text = _composeController.text.trim();
-    if (text.isEmpty || _sending) return;
+    final myProfileId = _myProfileId;
+    if (text.isEmpty || _sending || myProfileId == null) return;
     setState(() => _sending = true);
     try {
-      await _messagingRepository.sendMessage(connectionId: widget.conversationId, body: text);
+      await _messagingRepository.sendMessage(recipientProfileId: widget.otherProfileId, body: text);
       _composeController.clear();
+      // Realtime only delivers messages addressed to me (see
+      // MessagingRepository.subscribeToIncoming), so my own sent message
+      // is appended locally rather than waited on.
+      if (mounted) {
+        setState(() => _messages = [
+              ..._messages,
+              Message(
+                id: 'local-${DateTime.now().microsecondsSinceEpoch}',
+                senderId: myProfileId,
+                recipientId: widget.otherProfileId,
+                body: text,
+                createdAt: DateTime.now(),
+              ),
+            ]);
+      }
     } catch (error) {
       // Covers both the client-side PhoneNumberBlockedException and any
       // server-side rejection (quota, trigger, RLS) — either way, the
@@ -191,7 +202,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
                       itemBuilder: (context, i) => _MessageBubble(
                         message: _messages[i],
                         senderName: profile?.name ?? 'Member',
-                        isMine: _messages[i].senderId == _myUserId,
+                        isMine: _messages[i].senderId == _myProfileId,
                       ),
                     ),
             ),

@@ -12,8 +12,7 @@ import '../../widgets/member_avatar.dart';
 import '../../widgets/screen_header.dart';
 
 class _Thread {
-  _Thread({required this.connectionId, required this.otherProfile});
-  final String connectionId;
+  _Thread({required this.otherProfile});
   final Profile otherProfile;
 }
 
@@ -50,12 +49,12 @@ class _ChatListScreenState extends State<ChatListScreen> {
 
       final threads = <_Thread>[];
       for (final row in rows) {
-        final requesterId = row['requester_profile_id'].toString();
-        final targetId = row['target_profile_id'].toString();
-        final otherId = requesterId == myProfileId ? targetId : requesterId;
+        final requesterId = row['requester_id'].toString();
+        final addresseeId = row['addressee_id'].toString();
+        final otherId = requesterId == myProfileId ? addresseeId : requesterId;
         try {
           final otherProfile = await _profileRepository.profileDetails(otherId);
-          threads.add(_Thread(connectionId: row['id'].toString(), otherProfile: otherProfile));
+          threads.add(_Thread(otherProfile: otherProfile));
         } catch (_) {
           // Skip a thread we can't resolve rather than failing the whole
           // list — e.g. a stale row pointing at a deactivated profile.
@@ -104,7 +103,7 @@ class _ChatListScreenState extends State<ChatListScreen> {
                                 final thread = _threads[i];
                                 final profile = thread.otherProfile;
                                 return InkWell(
-                                  onTap: () => context.push('/chats/${thread.connectionId}'),
+                                  onTap: () => context.push('/chats/${profile.id}'),
                                   child: Row(
                                     children: [
                                       SizedBox(

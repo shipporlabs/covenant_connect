@@ -1,53 +1,52 @@
-/// "Ask & Learn" entry — a question-and-answer or a short article shared
-/// with the community. `community_questions` is **not** in the original
-/// integration guide's table list (§2/§4 cover `community_events`,
-/// `sound_content`, `love_stories`, but never mention Q&A/articles) —
-/// this is a wholly assumed table, added because the design shows a
-/// dedicated screen for it. Column names below are a best guess; verify
-/// against `src/integrations/supabase/types.ts` (the table may not exist
-/// at all yet, in which case AskLearnRepository's calls will surface a
-/// normal "relation does not exist" Postgrest error, shown via
-/// BackendError like any other failure — nothing here pretends the data
-/// is real if the table isn't).
+/// "Ask & Learn" entry — a member's question with a published answer,
+/// from the real `community_questions` table (v2 guide §13 "Community").
+/// Real columns: `id`, `category`, `question`, `author` (a free-text
+/// display name, e.g. "Covenant Connect counsellor" — not a profile
+/// link), `answer`, `date_label`, `likes`, `asked_by` (profile id of
+/// whoever submitted it), `status` (default `'answered'`), plus
+/// moderation fields. This replaces an earlier guess at a
+/// `title`/`type`/`answer_count`/`minutes_read`/`featured` shape that
+/// doesn't exist — there is no question/article distinction on the real
+/// table, just a single answered-question feed.
 class CommunityQuestion {
   const CommunityQuestion({
     required this.id,
-    required this.title,
-    required this.type,
-    this.authorName,
-    this.answerCount = 0,
-    this.minutesRead,
+    required this.question,
+    this.answer,
+    this.author,
     this.category,
-    this.featured = false,
-    this.body,
+    this.dateLabel,
+    this.likes = 0,
+    this.status = 'answered',
     this.createdAt,
   });
 
   final String id;
-  final String title;
+  final String question;
+  final String? answer;
 
-  /// 'question' or 'article' — drives the icon/badge shown in the list.
-  final String type;
-  final String? authorName;
-  final int answerCount;
-  final int? minutesRead;
+  /// Free-text attribution (e.g. "Covenant Connect counsellor"), not a
+  /// profile reference.
+  final String? author;
   final String? category;
-  final bool featured;
-  final String? body;
+
+  /// Pre-formatted by the backend (e.g. "Sep 17, 2026").
+  final String? dateLabel;
+  final int likes;
+  final String status;
   final DateTime? createdAt;
 
-  bool get isArticle => type == 'article';
+  bool get isAnswered => status == 'answered' && (answer ?? '').isNotEmpty;
 
   factory CommunityQuestion.fromMap(Map<String, dynamic> map) => CommunityQuestion(
         id: map['id'].toString(),
-        title: (map['title'] ?? 'Untitled').toString(),
-        type: (map['type'] ?? 'question').toString(),
-        authorName: map['author_name'] as String?,
-        answerCount: map['answer_count'] as int? ?? 0,
-        minutesRead: map['minutes_read'] as int?,
+        question: (map['question'] ?? '').toString(),
+        answer: map['answer'] as String?,
+        author: map['author'] as String?,
         category: map['category'] as String?,
-        featured: map['featured'] as bool? ?? false,
-        body: map['body'] as String?,
+        dateLabel: map['date_label'] as String?,
+        likes: map['likes'] as int? ?? 0,
+        status: map['status'] as String? ?? 'answered',
         createdAt: DateTime.tryParse(map['created_at']?.toString() ?? ''),
       );
 }

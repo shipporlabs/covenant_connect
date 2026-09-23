@@ -5,6 +5,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'config/app_config.dart';
 import 'repositories/auth_repository.dart';
 import 'routing/app_router.dart';
+import 'services/secure_local_storage.dart';
 import 'theme/app_theme.dart';
 
 Future<void> main() async {

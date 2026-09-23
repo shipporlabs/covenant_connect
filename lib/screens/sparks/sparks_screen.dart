@@ -8,10 +8,13 @@ import '../../theme/app_colors.dart';
 import '../../theme/app_dimens.dart';
 import '../../theme/app_text_styles.dart';
 import '../../widgets/app_card.dart';
-import '../../widgets/member_avatar.dart';
+import '../../widgets/remote_image.dart';
 import '../../widgets/screen_header.dart';
 
-const _categories = ['All', 'Gifts', 'Photography', 'Counselling'];
+/// `spark_type` has no fixed enum in the real schema (free text,
+/// default `'gift'`) — these are the values seen in the guide's example
+/// rows plus reasonable guesses, not a confirmed list.
+const _categories = ['All', 'Gift', 'Counselling', 'Photography'];
 
 /// Matches the "Sparks" marketplace design: search, category pills, a
 /// 2-column grid of purchasable gifts/services, and a "Your orders"
@@ -176,7 +179,7 @@ class _SparksScreenState extends State<SparksScreen> {
                                         child: SizedBox(
                                           height: 100,
                                           width: double.infinity,
-                                          child: MemberAvatar(storagePath: spark.coverStoragePath, bucket: AppConfig.bucketEventMedia, seed: i),
+                                          child: RemoteImage(url: spark.imageUrl, bucket: AppConfig.bucketSparkImages, seed: i),
                                         ),
                                       ),
                                       Padding(

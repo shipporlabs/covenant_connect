@@ -87,13 +87,13 @@ class _SparkOrdersScreenState extends State<SparkOrdersScreen> {
                                         child: Column(
                                           crossAxisAlignment: CrossAxisAlignment.start,
                                           children: [
-                                            Text(order.sparkTitle, style: AppTextStyles.bodyBold()),
+                                            Text(order.sparkTitle ?? 'Untitled spark', style: AppTextStyles.bodyBold()),
                                             const SizedBox(height: 2),
                                             Text(order.status ?? 'Processing', style: AppTextStyles.secondary()),
                                           ],
                                         ),
                                       ),
-                                      if (order.amountNgn != null) Text('₦${order.amountNgn}', style: AppTextStyles.label(color: AppColors.lime)),
+                                      if (order.amountMinor != null) Text(order.amountLabel, style: AppTextStyles.label(color: AppColors.lime)),
                                     ],
                                   ),
                                 );

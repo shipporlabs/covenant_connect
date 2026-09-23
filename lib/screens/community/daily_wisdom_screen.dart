@@ -23,10 +23,9 @@ class _DailyWisdomScreenState extends State<DailyWisdomScreen> {
   final _repository = DailyWisdomRepository();
   final _reflectionController = TextEditingController();
   DailyWisdom? _today;
-  List<SavedWisdom> _saved = [];
+  List<(WisdomSave, DailyWisdom?)> _saved = [];
   bool _loading = true;
   bool _saving = false;
-  bool _shareReflection = false;
 
   @override
   void initState() {
@@ -64,12 +63,7 @@ class _DailyWisdomScreenState extends State<DailyWisdomScreen> {
     if (today == null || text.isEmpty) return;
     setState(() => _saving = true);
     try {
-      await _repository.saveReflection(
-        verse: today.verse,
-        reference: today.reference,
-        reflection: text,
-        isPrivate: !_shareReflection,
-      );
+      await _repository.saveReflection(wisdomId: today.id, reflectionNote: text);
       _reflectionController.clear();
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Reflection saved.')));
       _load();
@@ -134,11 +128,14 @@ class _DailyWisdomScreenState extends State<DailyWisdomScreen> {
                                 child: Column(
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
-                                    Text('VERSE OF THE DAY', style: AppTextStyles.label(color: AppColors.lime)),
+                                    Text(
+                                      (today.title ?? '').isEmpty ? 'VERSE OF THE DAY' : today.title!.toUpperCase(),
+                                      style: AppTextStyles.label(color: AppColors.lime),
+                                    ),
                                     const SizedBox(height: AppDimens.space3),
-                                    Text(today.verse, style: AppTextStyles.displaySmall().copyWith(fontSize: 20)),
+                                    Text(today.text, style: AppTextStyles.displaySmall().copyWith(fontSize: 20)),
                                     const SizedBox(height: AppDimens.space2),
-                                    Text(today.reference, style: AppTextStyles.secondary()),
+                                    Text(today.verse, style: AppTextStyles.secondary()),
                                     if ((today.reflection ?? '').isNotEmpty) ...[
                                       const SizedBox(height: AppDimens.space3),
                                       Text(today.reflection!, style: AppTextStyles.body()),
@@ -175,16 +172,7 @@ class _DailyWisdomScreenState extends State<DailyWisdomScreen> {
                               ),
                             ),
                             const SizedBox(height: AppDimens.space2),
-                            Row(
-                              children: [
-                                Switch(
-                                  value: _shareReflection,
-                                  activeColor: AppColors.lime,
-                                  onChanged: (v) => setState(() => _shareReflection = v),
-                                ),
-                                Expanded(child: Text('Share with the community (off = private, just for you)', style: AppTextStyles.secondary())),
-                              ],
-                            ),
+                            Text('Private to you — only you can see saved reflections.', style: AppTextStyles.secondary()),
                             const SizedBox(height: AppDimens.space3),
                             PrimaryButton(
                               label: _saving ? 'Saving…' : 'Save reflection',
@@ -203,7 +191,7 @@ class _DailyWisdomScreenState extends State<DailyWisdomScreen> {
                             if (_saved.isEmpty)
                               Text('Nothing saved yet — your reflections will show up here.', style: AppTextStyles.secondary())
                             else
-                              for (final item in _saved) ...[
+                              for (final (save, wisdom) in _saved) ...[
                                 Container(
                                   width: double.infinity,
                                   padding: const EdgeInsets.all(AppDimens.space3),
@@ -216,9 +204,11 @@ class _DailyWisdomScreenState extends State<DailyWisdomScreen> {
                                   child: Column(
                                     crossAxisAlignment: CrossAxisAlignment.start,
                                     children: [
-                                      Text(item.reference, style: AppTextStyles.label(color: AppColors.lime)),
-                                      const SizedBox(height: 4),
-                                      Text(item.reflection, style: AppTextStyles.body()),
+                                      Text(wisdom?.verse ?? 'Wisdom card', style: AppTextStyles.label(color: AppColors.lime)),
+                                      if ((save.reflectionNote ?? '').isNotEmpty) ...[
+                                        const SizedBox(height: 4),
+                                        Text(save.reflectionNote!, style: AppTextStyles.body()),
+                                      ],
                                     ],
                                   ),
                                 ),

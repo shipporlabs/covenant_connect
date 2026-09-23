@@ -8,12 +8,16 @@ import '../../theme/app_dimens.dart';
 import '../../theme/app_text_styles.dart';
 import '../../widgets/screen_header.dart';
 
-const _categories = ['All', 'Courtship', 'Purity', 'Finances', 'Family'];
+const _categories = ['All', 'Courtship', 'Purity', 'Finances', 'Family', 'Boundaries'];
 
 /// Matches the "Ask & Learn" design: search field, category pills, a
-/// featured question card, then a list of Q&A/article rows. Reached from
-/// the Community hub's "Ask & Learn" tile (/community/ask-and-learn),
-/// replacing the earlier ComingSoonScreen placeholder there.
+/// featured question card, then a list of answered questions. Reached
+/// from the Community hub's "Ask & Learn" tile (/community/ask-and-learn).
+///
+/// The real `community_questions` table (v2 guide) is a single answered
+/// Q&A feed — there's no question/article distinction, "featured" flag,
+/// or "minutes read" the way an earlier guess assumed. The most recent
+/// question stands in as the featured card instead of a flagged one.
 class AskLearnScreen extends StatefulWidget {
   const AskLearnScreen({super.key});
 
@@ -54,7 +58,7 @@ class _AskLearnScreenState extends State<AskLearnScreen> {
   List<CommunityQuestion> get _visible {
     if (_query.isEmpty) return _items;
     final q = _query.toLowerCase();
-    return _items.where((i) => i.title.toLowerCase().contains(q)).toList();
+    return _items.where((i) => i.question.toLowerCase().contains(q)).toList();
   }
 
   Future<void> _openAskDialog() async {
@@ -85,8 +89,12 @@ class _AskLearnScreenState extends State<AskLearnScreen> {
     );
     if (submitted != true || controller.text.trim().isEmpty) return;
     try {
-      await _repository.askQuestion(title: controller.text.trim(), category: _category == 'All' ? null : _category);
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Question posted.')));
+      await _repository.askQuestion(question: controller.text.trim(), category: _category == 'All' ? null : _category);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Question sent — it will appear here once answered.')),
+        );
+      }
       _load();
     } catch (error) {
       if (mounted) BackendError.showSnackBar(context, error);
@@ -96,8 +104,8 @@ class _AskLearnScreenState extends State<AskLearnScreen> {
   @override
   Widget build(BuildContext context) {
     final items = _visible;
-    final featured = items.where((i) => i.featured).isNotEmpty ? items.firstWhere((i) => i.featured) : null;
-    final rest = featured == null ? items : items.where((i) => i.id != featured.id).toList();
+    final featured = items.isNotEmpty ? items.first : null;
+    final rest = featured == null ? items : items.skip(1).toList();
 
     return Scaffold(
       backgroundColor: AppColors.inkDeep,
@@ -174,7 +182,7 @@ class _AskLearnScreenState extends State<AskLearnScreen> {
                             child: ListView(
                               children: [
                                 if (featured != null) ...[
-                                  Text('FEATURED', style: AppTextStyles.label(color: AppColors.muted)),
+                                  Text('LATEST', style: AppTextStyles.label(color: AppColors.muted)),
                                   const SizedBox(height: AppDimens.space2),
                                   _QuestionCard(item: featured, featured: true),
                                   const SizedBox(height: AppDimens.space4),
@@ -222,24 +230,29 @@ class _QuestionCard extends StatelessWidget {
         children: [
           Row(
             children: [
-              Icon(item.isArticle ? Icons.article_outlined : Icons.help_outline, size: 16, color: AppColors.lime),
+              const Icon(Icons.help_outline, size: 16, color: AppColors.lime),
               const SizedBox(width: AppDimens.space2),
-              Text(item.isArticle ? 'ARTICLE' : 'QUESTION', style: AppTextStyles.label(color: AppColors.muted)),
+              Text(item.category?.toUpperCase() ?? 'QUESTION', style: AppTextStyles.label(color: AppColors.muted)),
             ],
           ),
           const SizedBox(height: AppDimens.space2),
-          Text(item.title, style: AppTextStyles.bodyBold()),
+          Text(item.question, style: AppTextStyles.bodyBold()),
+          if (item.isAnswered) ...[
+            const SizedBox(height: AppDimens.space2),
+            Text(item.answer!, style: AppTextStyles.body(), maxLines: 3, overflow: TextOverflow.ellipsis),
+          ],
           const SizedBox(height: AppDimens.space2),
           Row(
             children: [
-              if ((item.authorName ?? '').isNotEmpty) ...[
-                Text(item.authorName!, style: AppTextStyles.secondary()),
+              if ((item.author ?? '').isNotEmpty) ...[
+                Text(item.author!, style: AppTextStyles.secondary()),
                 Text('  ·  ', style: AppTextStyles.secondary()),
               ],
-              if (item.isArticle && item.minutesRead != null)
-                Text('${item.minutesRead} min read', style: AppTextStyles.secondary())
-              else
-                Text('${item.answerCount} answers', style: AppTextStyles.secondary()),
+              if (item.dateLabel != null) Text(item.dateLabel!, style: AppTextStyles.secondary()),
+              const Spacer(),
+              const Icon(Icons.favorite_border, size: 14, color: AppColors.muted),
+              const SizedBox(width: 4),
+              Text('${item.likes}', style: AppTextStyles.secondary()),
             ],
           ),
         ],

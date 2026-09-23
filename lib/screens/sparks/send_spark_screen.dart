@@ -7,7 +7,6 @@ import '../../repositories/profile_repository.dart';
 import '../../repositories/spotlight_repository.dart';
 import '../../repositories/sparks_repository.dart';
 import '../../services/backend_error.dart';
-import '../../services/public_api_client.dart';
 import '../../theme/app_colors.dart';
 import '../../theme/app_dimens.dart';
 import '../../theme/app_text_styles.dart';
@@ -16,12 +15,15 @@ import '../../widgets/member_avatar.dart';
 
 /// "Send this Spark" step 1 of 2: pick a recipient from the member's
 /// accepted connections, an optional note, a delivery address, and a
-/// price breakdown, then "Continue to payment". Checkout goes through
-/// `PublicApiClient.post('/api/public/start-spark-checkout', ...)` — the
-/// same honest pattern as membership checkout (see PublicApiClient's doc
-/// comment): a `PublicEndpointNotExposedException` is shown as a plain
-/// "not available yet" message rather than faking a successful order, so
-/// SparkSentScreen is reached only on a genuine successful response.
+/// price breakdown, then "Continue to payment". Row-level security
+/// explicitly allows a member to insert their own `spark_orders` row
+/// (unlike membership/Points checkout, which must go through the
+/// backend), so this now inserts the order directly via
+/// `SparksRepository.placeOrder` rather than calling a public checkout
+/// endpoint the guide never mentions for Sparks. That call only creates
+/// the order as `pending` — it does not collect payment; see
+/// `placeOrder`'s doc comment for what's still unconfirmed about that
+/// step.
 class SendSparkScreen extends StatefulWidget {
   const SendSparkScreen({super.key, required this.sparkId});
   final String sparkId;
@@ -34,7 +36,6 @@ class _SendSparkScreenState extends State<SendSparkScreen> {
   final _sparksRepository = SparksRepository();
   final _spotlightRepository = SpotlightRepository();
   final _profileRepository = ProfileRepository();
-  final _publicApi = PublicApiClient();
 
   final _noteController = TextEditingController();
   final _addressController = TextEditingController();
@@ -44,8 +45,6 @@ class _SendSparkScreenState extends State<SendSparkScreen> {
   String? _selectedProfileId;
   bool _loading = true;
   bool _submitting = false;
-
-  static const _serviceFeeNgn = 500;
 
   @override
   void initState() {
@@ -68,9 +67,9 @@ class _SendSparkScreenState extends State<SendSparkScreen> {
       final rows = await _spotlightRepository.myAcceptedConnections();
       final recipients = <Profile>[];
       for (final row in rows) {
-        final requesterId = row['requester_profile_id'].toString();
-        final targetId = row['target_profile_id'].toString();
-        final otherId = requesterId == myProfileId ? targetId : requesterId;
+        final requesterId = row['requester_id'].toString();
+        final addresseeId = row['addressee_id'].toString();
+        final otherId = requesterId == myProfileId ? addresseeId : requesterId;
         try {
           recipients.add(await _profileRepository.profileDetails(otherId));
         } catch (_) {
@@ -99,24 +98,16 @@ class _SendSparkScreenState extends State<SendSparkScreen> {
     }
     setState(() => _submitting = true);
     try {
-      final result = await _publicApi.post('/api/public/start-spark-checkout', {
-        'spark_id': spark.id,
-        'recipient_profile_id': _selectedProfileId,
-        'note': _noteController.text.trim(),
-        'delivery_address': _addressController.text.trim(),
-      });
-      final orderId = result['order_id']?.toString();
-      if (mounted && orderId != null) {
-        context.push('/community/sparks/sent/$orderId');
-      } else if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Checkout did not return an order id.')));
-      }
-    } on PublicEndpointNotExposedException {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text("Spark checkout isn't available yet — the backend team needs to expose this endpoint.")),
-        );
-      }
+      final amountMinor = ((spark.priceNgn ?? 0) * 100).round();
+      final orderId = await _sparksRepository.placeOrder(
+        serviceId: spark.id,
+        vendorId: spark.vendorId,
+        recipientProfileId: _selectedProfileId,
+        note: _noteController.text.trim(),
+        deliveryDetails: _addressController.text.trim(),
+        amountMinor: amountMinor,
+      );
+      if (mounted) context.push('/community/sparks/sent/$orderId');
     } catch (error) {
       if (mounted) BackendError.showSnackBar(context, error);
     } finally {
@@ -127,7 +118,6 @@ class _SendSparkScreenState extends State<SendSparkScreen> {
   @override
   Widget build(BuildContext context) {
     final spark = _spark;
-    final total = (spark?.priceNgn ?? 0) + _serviceFeeNgn;
 
     return Scaffold(
       backgroundColor: AppColors.inkDeep,
@@ -251,13 +241,11 @@ class _SendSparkScreenState extends State<SendSparkScreen> {
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
                                   _PriceRow(label: spark.title, value: spark.priceLabel),
-                                  const SizedBox(height: AppDimens.space2),
-                                  _PriceRow(label: 'Service fee', value: '₦$_serviceFeeNgn'),
                                   Padding(
                                     padding: const EdgeInsets.symmetric(vertical: AppDimens.space2),
                                     child: Divider(color: AppColors.cardBorderDark, height: 1),
                                   ),
-                                  _PriceRow(label: 'Total', value: '₦${total.toInt()}', bold: true),
+                                  _PriceRow(label: 'Total', value: spark.priceLabel, bold: true),
                                 ],
                               ),
                             ),

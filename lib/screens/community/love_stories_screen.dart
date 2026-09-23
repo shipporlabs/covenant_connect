@@ -8,7 +8,7 @@ import '../../theme/app_colors.dart';
 import '../../theme/app_dimens.dart';
 import '../../theme/app_text_styles.dart';
 import '../../widgets/app_button.dart';
-import '../../widgets/member_avatar.dart';
+import '../../widgets/remote_image.dart';
 
 /// Matches "22-love-stories": a featured hero couple, a pull-quote, then
 /// a list of shorter testimonials, each with a "Read" link, plus a
@@ -90,8 +90,10 @@ class _LoveStoriesScreenState extends State<LoveStoriesScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final featured = _stories.where((s) => s.featured).cast<LoveStory?>().firstWhere((s) => true, orElse: () => null) ??
-        (_stories.isNotEmpty ? _stories.first : null);
+    // No `featured` column exists on `love_stories` — pick the
+    // most-liked published story as the hero instead.
+    final sortedByLikes = [..._stories]..sort((a, b) => b.likes.compareTo(a.likes));
+    final featured = sortedByLikes.isNotEmpty ? sortedByLikes.first : null;
     final rest = _stories.where((s) => s.id != featured?.id).toList();
 
     return Scaffold(
@@ -137,13 +139,13 @@ class _LoveStoriesScreenState extends State<LoveStoriesScreen> {
                           child: Stack(
                             children: [
                               Positioned.fill(
-                                child: MemberAvatar(storagePath: featured.coverStoragePath, bucket: AppConfig.bucketEventMedia),
+                                child: RemoteImage(storagePath: featured.mediaPath, url: featured.mediaUrl, bucket: AppConfig.bucketEventMedia),
                               ),
                               Positioned(
                                 left: AppDimens.space3,
                                 bottom: AppDimens.space3,
                                 child: Text(
-                                  '${featured.coupleNames} — ${featured.statusLabel}',
+                                  [featured.couple, featured.detail].whereType<String>().where((s) => s.isNotEmpty).join(' — '),
                                   style: AppTextStyles.bodyBold(),
                                 ),
                               ),
@@ -192,17 +194,17 @@ class _StoryRow extends StatelessWidget {
           SizedBox(
             width: 52,
             height: 52,
-            child: MemberAvatar(storagePath: story.coverStoragePath, bucket: AppConfig.bucketEventMedia, borderRadius: AppDimens.radiusCard),
+            child: RemoteImage(storagePath: story.mediaPath, url: story.mediaUrl, bucket: AppConfig.bucketEventMedia, borderRadius: AppDimens.radiusCard),
           ),
           const SizedBox(width: AppDimens.space3),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(story.coupleNames, style: AppTextStyles.bodyBold()),
+                Text(story.couple, style: AppTextStyles.bodyBold()),
                 const SizedBox(height: 2),
                 Text(
-                  [story.location, story.statusLabel].whereType<String>().where((s) => s.isNotEmpty).join(' · '),
+                  [story.title, story.detail].whereType<String>().where((s) => s.isNotEmpty).join(' · '),
                   style: AppTextStyles.secondary(),
                 ),
               ],

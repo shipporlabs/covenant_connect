@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
-import '../../config/app_config.dart';
 import '../../models/sound_item.dart';
 import '../../models/sound_pack.dart';
 import '../../repositories/sound_repository.dart';
@@ -9,6 +8,7 @@ import '../../theme/app_colors.dart';
 import '../../theme/app_dimens.dart';
 import '../../theme/app_text_styles.dart';
 import '../../widgets/member_avatar.dart';
+import '../../widgets/sound_thumbnail.dart';
 
 /// A teaching's detail page: cover/video area, TEACHING tag, title, a
 /// like/save/share row, and a reflections thread. Tapping the play
@@ -124,7 +124,7 @@ class _SoundDetailScreenState extends State<SoundDetailScreen> {
                                   child: Stack(
                                     children: [
                                       Positioned.fill(
-                                        child: MemberAvatar(storagePath: item.thumbnailStoragePath, bucket: AppConfig.bucketSoundThumbnails),
+                                        child: SoundThumbnail(storagePath: item.thumbnailStoragePath, url: item.thumbnailUrl, seed: item.avatarSeed),
                                       ),
                                       Center(
                                         child: Container(
@@ -212,7 +212,7 @@ class _SoundDetailScreenState extends State<SoundDetailScreen> {
                                         child: Column(
                                           crossAxisAlignment: CrossAxisAlignment.start,
                                           children: [
-                                            Text(r.authorName ?? 'A member', style: AppTextStyles.bodyBold().copyWith(fontSize: 13)),
+                                            Text('A member', style: AppTextStyles.bodyBold().copyWith(fontSize: 13)),
                                             const SizedBox(height: 2),
                                             Text(r.body, style: AppTextStyles.body()),
                                           ],

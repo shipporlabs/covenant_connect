@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
-import '../../config/app_config.dart';
 import '../../models/sound_item.dart';
 import '../../models/sound_pack.dart';
 import '../../repositories/sound_repository.dart';
@@ -9,14 +8,16 @@ import '../../theme/app_colors.dart';
 import '../../theme/app_dimens.dart';
 import '../../theme/app_text_styles.dart';
 import '../../widgets/app_card.dart';
-import '../../widgets/member_avatar.dart';
+import '../../widgets/sound_thumbnail.dart';
 import '../../widgets/screen_header.dart';
 
 /// Revamped Covenant Sound hub: a now-playing hero (tapping it opens the
 /// full-screen player), category pills, a horizontally-scrolling "Packs"
-/// section, a "Challenges" section with joinable cards, then the teaching
-/// list. Packs/Challenges are read from assumed tables not in the
-/// original guide — see SoundPack/SoundChallenge's doc comments.
+/// section (really `sound_categories` — see SoundCategory's doc comment),
+/// a "Challenges" section with per-day progress, then the teaching list.
+/// Thumbnails render via SoundThumbnail since real `sound_content` rows
+/// are YouTube-based (`thumbnail_url`, a live URL) rather than a
+/// storage-only path (v2 guide §13).
 class SoundScreen extends StatefulWidget {
   const SoundScreen({super.key});
 
@@ -30,7 +31,7 @@ class _SoundScreenState extends State<SoundScreen> {
   final _categories = const ['All', 'Worship', 'Teaching', 'Testimony', 'Packs'];
 
   List<SoundItem> _items = [];
-  List<SoundPack> _packs = [];
+  List<SoundCategory> _libraryCategories = [];
   List<SoundChallenge> _challenges = [];
   bool _loading = true;
 
@@ -44,12 +45,12 @@ class _SoundScreenState extends State<SoundScreen> {
     setState(() => _loading = true);
     try {
       final items = await _repository.fetchAll();
-      final packs = await _repository.fetchPacks();
+      final categories = await _repository.fetchCategories();
       final challenges = await _repository.fetchChallenges();
       if (mounted) {
         setState(() {
           _items = items;
-          _packs = packs;
+          _libraryCategories = categories;
           _challenges = challenges;
         });
       }
@@ -60,9 +61,9 @@ class _SoundScreenState extends State<SoundScreen> {
     }
   }
 
-  Future<void> _joinChallenge(SoundChallenge challenge) async {
+  Future<void> _advanceChallenge(SoundChallenge challenge) async {
     try {
-      await _repository.joinChallenge(challenge.id);
+      await _repository.markChallengeDayComplete(challenge.id, challenge.daysCompleted + 1);
       _load();
     } catch (error) {
       if (mounted) BackendError.showSnackBar(context, error);
@@ -116,9 +117,10 @@ class _SoundScreenState extends State<SoundScreen> {
                             child: Stack(
                               children: [
                                 Positioned.fill(
-                                  child: MemberAvatar(
+                                  child: SoundThumbnail(
                                     storagePath: featured.thumbnailStoragePath,
-                                    bucket: AppConfig.bucketSoundThumbnails,
+                                    url: featured.thumbnailUrl,
+                                    seed: featured.avatarSeed,
                                   ),
                                 ),
                                 Center(
@@ -168,7 +170,7 @@ class _SoundScreenState extends State<SoundScreen> {
                   ),
                 ),
               ),
-              if (_packs.isNotEmpty) ...[
+              if (_libraryCategories.isNotEmpty) ...[
                 const SizedBox(height: AppDimens.space5),
                 Text('PACKS', style: AppTextStyles.label(color: AppColors.muted)),
                 const SizedBox(height: AppDimens.space2),
@@ -176,10 +178,10 @@ class _SoundScreenState extends State<SoundScreen> {
                   height: 96,
                   child: ListView.separated(
                     scrollDirection: Axis.horizontal,
-                    itemCount: _packs.length,
+                    itemCount: _libraryCategories.length,
                     separatorBuilder: (_, __) => const SizedBox(width: AppDimens.space3),
                     itemBuilder: (context, i) {
-                      final pack = _packs[i];
+                      final category = _libraryCategories[i];
                       return Container(
                         width: 160,
                         padding: const EdgeInsets.all(AppDimens.space3),
@@ -191,9 +193,11 @@ class _SoundScreenState extends State<SoundScreen> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Text(pack.title, style: AppTextStyles.bodyBold().copyWith(fontSize: 13), maxLines: 2, overflow: TextOverflow.ellipsis),
+                            if ((category.icon ?? '').isNotEmpty) Text(category.icon!, style: const TextStyle(fontSize: 18)),
                             const Spacer(),
-                            if (pack.trackCount != null) Text('${pack.trackCount} tracks', style: AppTextStyles.secondary()),
+                            Text(category.name, style: AppTextStyles.bodyBold().copyWith(fontSize: 13), maxLines: 2, overflow: TextOverflow.ellipsis),
+                            if ((category.blurb ?? '').isNotEmpty)
+                              Text(category.blurb!, style: AppTextStyles.secondary(), maxLines: 1, overflow: TextOverflow.ellipsis),
                           ],
                         ),
                       );
@@ -222,21 +226,25 @@ class _SoundScreenState extends State<SoundScreen> {
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Text(challenge.title, style: AppTextStyles.bodyBold()),
-                              if (challenge.participantCount != null)
-                                Text('${challenge.participantCount} joined', style: AppTextStyles.secondary()),
+                              Text(
+                                challenge.joined
+                                    ? '${challenge.daysCompleted} day${challenge.daysCompleted == 1 ? '' : 's'} completed · ${challenge.pointsPerDay} pts/day'
+                                    : '${challenge.pointsPerDay} pts/day',
+                                style: AppTextStyles.secondary(),
+                              ),
                             ],
                           ),
                         ),
                         SizedBox(
                           width: 90,
                           child: OutlinedButton(
-                            onPressed: challenge.joined ? null : () => _joinChallenge(challenge),
+                            onPressed: () => _advanceChallenge(challenge),
                             style: OutlinedButton.styleFrom(
                               foregroundColor: AppColors.lime,
                               side: const BorderSide(color: AppColors.lime),
                               padding: const EdgeInsets.symmetric(vertical: 6),
                             ),
-                            child: Text(challenge.joined ? 'Joined' : 'Join', style: AppTextStyles.label(color: AppColors.lime)),
+                            child: Text(challenge.joined ? 'Next day' : 'Start', style: AppTextStyles.label(color: AppColors.lime)),
                           ),
                         ),
                       ],
@@ -260,10 +268,11 @@ class _SoundScreenState extends State<SoundScreen> {
                         SizedBox(
                           width: 46,
                           height: 46,
-                          child: MemberAvatar(
+                          child: SoundThumbnail(
                             storagePath: item.thumbnailStoragePath,
-                            bucket: AppConfig.bucketSoundThumbnails,
+                            url: item.thumbnailUrl,
                             borderRadius: AppDimens.radiusCard,
+                            seed: item.avatarSeed,
                           ),
                         ),
                         const SizedBox(width: AppDimens.space3),

@@ -1,42 +1,55 @@
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../models/membership_plan.dart';
 import '../services/public_api_client.dart';
+import 'profile_repository.dart';
 
-/// Commerce (§6). Pricing must always come from `platform_settings` —
-/// the guide is explicit: "Read live values ... never hard-code." The
-/// checkout call itself goes through [PublicApiClient] because
-/// `startCheckout` is a web server function, not a Supabase RPC (§4b).
+/// Membership and payments (v2 guide "Membership and payments" section).
+/// **There is no `platform_settings` table at all in the v2 table
+/// reference** — the earlier code's pricing source was invented. The
+/// confirmed real tables are `subscriptions` (the member's paid plan;
+/// members can only *read* their own row — no insert/update rule is
+/// listed for members, so upgrading/renewing/cancelling still has to go
+/// through the backend, same as before) and `membership_invoices`
+/// (receipts, also member-readable). Both are now read directly via
+/// Supabase instead of the guessed `/api/public/my-billing` and
+/// `/api/public/my-invoices` REST endpoints, since a confirmed table
+/// read beats an unconfirmed endpoint guess. Checkout itself
+/// (`startCheckout`/`startGoldPassCheckout`) and `cancelAutoRenew` still
+/// go through [PublicApiClient] — §8/§9 describe checkout and payment
+/// confirmation as backend-only actions, and there's no RPC for either
+/// in §4's common-writes table.
 class MembershipRepository {
-  MembershipRepository({PublicApiClient? apiClient}) : _api = apiClient ?? PublicApiClient();
+  MembershipRepository({PublicApiClient? apiClient, ProfileRepository? profileRepository})
+      : _api = apiClient ?? PublicApiClient(),
+        _profileRepository = profileRepository ?? ProfileRepository();
 
   final PublicApiClient _api;
+  final ProfileRepository _profileRepository;
 
   SupabaseClient get _client => Supabase.instance.client;
 
   static const _tierOrder = ['seeker', 'silver', 'gold', 'platinum'];
 
-  /// `platform_settings` has "limited public read" per §2 — this assumes
-  /// pricing rows are readable and keyed by tier name. Adjust the column
-  /// lookups if the actual shape differs once you can see
-  /// `src/integrations/supabase/types.ts`.
-  ///
-  /// [annual] toggles the "Annual · 2 months free" pricing shown in
-  /// "20-membership" — the guide never mentions a separate annual price
-  /// column, so this assumes `price_ngn_annual` alongside `price_ngn` and
-  /// falls back to 10x the monthly price (= "2 months free") when that
-  /// column is absent, purely as a display computation. Confirm the real
-  /// column (or whether annual billing is even server-supported yet)
-  /// before wiring `startCheckout` to send a billing-period parameter.
-  Future<List<MembershipPlan>> fetchPlans({bool annual = false}) async {
-    final rows = await _client.from('platform_settings').select().inFilter('tier', _tierOrder);
-    final byTier = {for (final r in (rows as List).cast<Map<String, dynamic>>()) r['tier'] as String: r};
+  /// Confirmed real values from `subscriptions.tier` (§13). Pricing
+  /// itself has **no confirmed source** — no table, and no documented
+  /// endpoint for it either — so these figures are a placeholder the
+  /// Covenant Connect team needs to confirm or replace with a real
+  /// pricing fetch once one exists. [annual] is a purely client-side
+  /// display computation (÷10 months) for the same reason.
+  static const _monthlyPricesNgn = {'seeker': 0, 'silver': 450000, 'gold': 900000, 'platinum': 1800000};
+  static const _features = {
+    'seeker': 'Browse, 3 Pray & Connect a day, 3 match reveals',
+    'silver': '10 Pray & Connect a day, email/Instagram visible, 10 match reveals',
+    'gold': '15 Pray & Connect a day, phone/WhatsApp visible, 15 match reveals',
+    'platinum': 'Unlimited Pray & Connect, unlimited reveals, priority everything',
+  };
 
+  Future<List<MembershipPlan>> fetchPlans({bool annual = false}) async {
     String currentTier = 'seeker';
     try {
-      final myProfile = await _client.rpc('my_profile');
-      final map = myProfile is List ? (myProfile.isNotEmpty ? myProfile.first : null) : myProfile;
-      if (map is Map && map['membership_tier'] != null) {
-        currentTier = map['membership_tier'].toString();
+      final profile = await _profileRepository.myProfile();
+      if ((profile.membershipTier ?? '').isNotEmpty && profile.membershipTier != 'free') {
+        currentTier = profile.membershipTier!;
       }
     } catch (_) {
       // Not signed in yet, or no profile row — show pricing with Seeker
@@ -44,32 +57,31 @@ class MembershipRepository {
     }
 
     return _tierOrder.map((tier) {
-      final row = byTier[tier];
-      final monthlyPrice = row?['price_ngn'];
-      final annualPrice = row?['price_ngn_annual'];
+      final monthlyPrice = _monthlyPricesNgn[tier] ?? 0;
       String price;
-      if (monthlyPrice == null || monthlyPrice == 0) {
+      if (monthlyPrice == 0) {
         price = 'Free';
       } else if (annual) {
-        final effectiveAnnual = annualPrice ?? (monthlyPrice as num) * 10;
-        price = 'NGN ${_formatMoney(effectiveAnnual)}/yr';
+        price = 'NGN ${_formatMoney(monthlyPrice * 10)}/yr';
       } else {
         price = 'NGN ${_formatMoney(monthlyPrice)}/mo';
       }
       return MembershipPlan(
         name: tier[0].toUpperCase() + tier.substring(1),
         price: price,
-        features: row?['features_summary'] as String? ?? '',
-        mostChosen: row?['is_most_chosen'] as bool? ?? false,
+        features: _features[tier] ?? '',
+        mostChosen: tier == 'gold',
         isCurrent: tier == currentTier,
       );
     }).toList();
   }
 
-  /// Starts a Paystack checkout for a membership tier. §6 flow: this
-  /// returns an authorisation URL the app opens in an in-app browser;
-  /// the webhook (not the browser result) is the only source of truth,
-  /// so don't grant access here — just refetch billing state on return.
+  /// Starts a Paystack checkout for a membership tier. Confirmed by §9:
+  /// checkout creates a `subscriptions` row as `pending`, and only the
+  /// verified webhook flips it to `active` — the app must never grant
+  /// access itself, just refetch billing state on return. The exact
+  /// endpoint path is still unconfirmed (§8 only describes this as "a
+  /// server function", not a specific route).
   Future<String> startCheckout({required String tier}) async {
     final result = await _api.post('/api/public/start-checkout', {'tier': tier});
     final url = result['authorization_url'] as String?;
@@ -84,13 +96,28 @@ class MembershipRepository {
     return url;
   }
 
-  Future<Map<String, dynamic>> getMyBilling() => _api.get('/api/public/my-billing');
+  /// My current subscription row(s), most recent first — confirmed
+  /// directly readable per §13's access rule ("Members can view their
+  /// own subscriptions"), replacing a guessed `/api/public/my-billing`
+  /// endpoint.
+  Future<List<Map<String, dynamic>>> myBilling() async {
+    final myProfileId = (await _profileRepository.myProfile()).id;
+    final rows = await _client.from('subscriptions').select().eq('profile_id', myProfileId).order('created_at', ascending: false);
+    return (rows as List).cast<Map<String, dynamic>>();
+  }
 
+  /// No insert/update rule is listed for members on `subscriptions`, so
+  /// cancelling auto-renew still has to go through the backend.
   Future<void> cancelAutoRenew() => _api.post('/api/public/cancel-auto-renew', {});
 
+  /// My receipts, most recent first — confirmed directly readable per
+  /// §13's access rule ("Members read their own invoices"), replacing a
+  /// guessed `/api/public/my-invoices` endpoint.
   Future<List<Map<String, dynamic>>> listMyInvoices() async {
-    final result = await _api.get('/api/public/my-invoices');
-    return (result['invoices'] as List?)?.cast<Map<String, dynamic>>() ?? const [];
+    final myProfileId = (await _profileRepository.myProfile()).id;
+    final rows =
+        await _client.from('membership_invoices').select().eq('profile_id', myProfileId).order('issued_at', ascending: false);
+    return (rows as List).cast<Map<String, dynamic>>();
   }
 
   static String _formatMoney(dynamic value) {

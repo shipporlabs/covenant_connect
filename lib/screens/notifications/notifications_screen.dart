@@ -30,8 +30,14 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
   void initState() {
     super.initState();
     _load();
-    _channel = _repository.subscribe((n) {
+    _repository.subscribe((n) {
       if (mounted) setState(() => _notifications = [n, ..._notifications]);
+    }).then((channel) {
+      if (mounted) {
+        _channel = channel;
+      } else if (channel != null) {
+        Supabase.instance.client.removeChannel(channel);
+      }
     });
   }
 
@@ -52,7 +58,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
     setState(() {
       _notifications = _notifications
           .map((n) => n.id == notification.id
-              ? AppNotification(id: n.id, title: n.title, body: n.body, createdAt: n.createdAt, read: true)
+              ? AppNotification(id: n.id, title: n.title, body: n.body, createdAt: n.createdAt, kind: n.kind, readAt: DateTime.now())
               : n)
           .toList();
     });

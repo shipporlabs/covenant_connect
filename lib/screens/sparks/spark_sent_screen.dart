@@ -8,11 +8,13 @@ import '../../theme/app_dimens.dart';
 import '../../theme/app_text_styles.dart';
 import '../../widgets/app_button.dart';
 
-/// Confirmation reached ONLY after `start-spark-checkout` returns a real
-/// order id (see SendSparkScreen) — order id, paid amount, expected
-/// date, "Receipt emailed" note, and "View my orders"/"Back to Sparks".
+/// Confirmation reached after `SparksRepository.placeOrder` inserts a
+/// real `spark_orders` row (see SendSparkScreen) — order id, amount,
+/// expected/scheduled date, and "View my orders"/"Back to Sparks".
 /// Re-fetches the order from `spark_orders` so a refresh/deep-link shows
-/// real data rather than relying on nav-arg passing.
+/// real data rather than relying on nav-arg passing. The order is
+/// `pending` at this point, not yet paid/confirmed — see
+/// SparksRepository.placeOrder's doc comment.
 class SparkSentScreen extends StatefulWidget {
   const SparkSentScreen({super.key, required this.orderId});
   final String orderId;
@@ -64,9 +66,9 @@ class _SparkSentScreenState extends State<SparkSentScreen> {
                       child: const Icon(Icons.check, color: AppColors.lime, size: 40),
                     ),
                     const SizedBox(height: AppDimens.space4),
-                    Text('Spark sent!', style: AppTextStyles.displaySmall(), textAlign: TextAlign.center),
+                    Text('Order placed!', style: AppTextStyles.displaySmall(), textAlign: TextAlign.center),
                     const SizedBox(height: AppDimens.space1),
-                    Text('Receipt emailed to you', style: AppTextStyles.secondary(), textAlign: TextAlign.center),
+                    Text('The vendor will confirm shortly', style: AppTextStyles.secondary(), textAlign: TextAlign.center),
                     const SizedBox(height: AppDimens.space5),
                     Container(
                       width: double.infinity,
@@ -83,9 +85,9 @@ class _SparkSentScreenState extends State<SparkSentScreen> {
                           const SizedBox(height: AppDimens.space2),
                           _Row(label: 'Spark', value: order?.sparkTitle ?? '—'),
                           const SizedBox(height: AppDimens.space2),
-                          _Row(label: 'Amount paid', value: order?.amountNgn == null ? '—' : '₦${order!.amountNgn}'),
+                          _Row(label: 'Amount', value: order?.amountLabel ?? '—'),
                           const SizedBox(height: AppDimens.space2),
-                          _Row(label: 'Expected', value: order?.expectedDateLabel ?? 'You\'ll get an update soon'),
+                          _Row(label: 'Expected', value: order?.scheduledFor ?? 'You\'ll get an update soon'),
                         ],
                       ),
                     ),

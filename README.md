@@ -82,7 +82,7 @@ Route map:
 | `/matches`                      | Browse/matches grid              | ✅ (Matches tab)      |
 | `/matches/member/:id`           | Member profile                   | ✅ (Matches tab)      |
 | `/chats`                        | Chat list                        | ✅ (Chats tab)        |
-| `/chats/:id`                    | Full conversation                | ❌                    |
+| `/chats/:id`                    | Full conversation — `:id` is the **other member's `profiles.id`**, not a connection/thread id (the real `messages` table has no thread FK, see BACKEND_INTEGRATION.md §0) | ❌ |
 | `/notifications`                | Notifications                    | ❌                    |
 | `/community`                    | Community hub                    | ✅ (Community tab)    |
 | `/community/love-stories`       | Love Stories                     | ✅ (Community tab)    |

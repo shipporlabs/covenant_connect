@@ -1,10 +1,18 @@
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../models/community_question.dart';
+import 'profile_repository.dart';
 
-/// Backs AskLearnScreen against an assumed `community_questions` table —
-/// see the doc comment on CommunityQuestion for why this is flagged as
-/// not in the original guide.
+/// Backs AskLearnScreen against the real `community_questions` table
+/// (v2 guide §13 "Community"; access rule "Answered questions are public
+/// (select)"). Only rows with `status = 'answered'` are meant to be
+/// shown publicly — the table can hold unanswered/pending rows too, but
+/// this repository only surfaces what the access rule already lets
+/// through by default for non-staff reads.
 class AskLearnRepository {
+  AskLearnRepository({ProfileRepository? profileRepository}) : _profileRepository = profileRepository ?? ProfileRepository();
+
+  final ProfileRepository _profileRepository;
+
   SupabaseClient get _client => Supabase.instance.client;
 
   Future<List<CommunityQuestion>> fetchAll({String? category}) async {
@@ -16,19 +24,25 @@ class AskLearnRepository {
     return (rows as List).cast<Map<String, dynamic>>().map(CommunityQuestion.fromMap).toList();
   }
 
-  /// "Ask a question" — inserts a new row of type 'question' authored by
-  /// the signed-in user. Assumes RLS lets a member insert their own row;
-  /// if the backend team wants questions moderated before publishing,
-  /// this is the call to point at a separate `_submissions` table
-  /// instead, same as `love_story_submissions`.
-  Future<void> askQuestion({required String title, String? category}) async {
-    final userId = _client.auth.currentUser?.id;
-    if (userId == null) throw StateError('No signed-in user.');
+  /// "Ask a question" — access rule "Members ask questions (insert)".
+  /// `asked_by` is the member's own `profiles.id`; `status` is left
+  /// unset so the table's own default/moderation trigger decides
+  /// whether a member-submitted question needs review before it's
+  /// public, rather than the client asserting `'answered'` for a
+  /// question nobody has answered yet.
+  Future<void> askQuestion({required String question, String? category}) async {
+    final myProfileId = (await _profileRepository.myProfile()).id;
     await _client.from('community_questions').insert({
-      'user_id': userId,
-      'title': title,
-      'type': 'question',
+      'asked_by': myProfileId,
+      'question': question,
       if (category != null) 'category': category,
+      // `author`/`date_label` are marked required with no default in the
+      // v2 guide's table reference, which reads oddly for a
+      // member-submitted question nobody has answered yet — most likely
+      // a database trigger fills both in on insert (the way `date_label`
+      // clearly must be for events too). If this insert starts failing
+      // with a not-null violation on either column, that trigger doesn't
+      // exist and they need to be sent explicitly instead.
     });
   }
 }

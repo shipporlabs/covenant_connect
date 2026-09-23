@@ -38,6 +38,12 @@ class AppConfig {
   static const String bucketEventMedia = 'event-media';
   static const String bucketSoundThumbnails = 'sound-thumbnails';
 
+  /// Sparks marketplace buckets (v2 guide §10): listing cover images,
+  /// digital delivery files, and dispute evidence uploads.
+  static const String bucketSparkImages = 'spark-images';
+  static const String bucketSparkAssets = 'spark-assets';
+  static const String bucketSparkEvidence = 'spark-evidence';
+
   /// How long a signed URL stays valid before SignedUrlCache re-requests
   /// one. Kept comfortably under Supabase's own expiry so a slow render
   /// never uses a stale link.

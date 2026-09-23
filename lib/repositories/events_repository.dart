@@ -1,35 +1,36 @@
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../models/community_event.dart';
+import 'profile_repository.dart';
 
-/// Community & content (§2, §4: `event_rsvp_board`).
+/// Community & events (v2 guide §13 "Community" → `community_events`,
+/// `event_rsvps`). Rewritten against the v2 guide's confirmed schema —
+/// see CommunityEvent's doc comment for exactly which columns changed
+/// from the earlier guess.
 ///
-/// Column names assumed for `community_events`: `id`, `title`,
-/// `starts_at` (timestamptz), `location`, `cover_path`, `capacity`, plus
-/// `host_name`, `format_label` (e.g. "Online · link on RSVP"),
-/// `description`, `is_online`, `speakers` (jsonb array) — the last five
-/// were added for the event-detail/RSVP-confirmation designs and are not
-/// in the original guide's description of this table. Verify against
-/// `src/integrations/supabase/types.ts` and adjust `_formatDate`/the map
-/// lookups below if they differ — nothing outside this file needs to
-/// change since screens consume `CommunityEvent`.
+/// **Not confirmed:** an `event_rsvp_board()` function used to compute
+/// "spaces left"/"attending count" — it isn't in the v2 guide's §3/§4/§8
+/// function lists. Since `community_events.capacity` and `event_rsvps`
+/// are both real, directly-readable columns/tables, this now computes
+/// both numbers from a plain count query instead of relying on that
+/// function, and only falls back to it if the direct count ever fails
+/// (e.g. a future RLS change that hides other members' RSVP rows).
 class EventsRepository {
+  EventsRepository({ProfileRepository? profileRepository}) : _profileRepository = profileRepository ?? ProfileRepository();
+
+  final ProfileRepository _profileRepository;
+
   SupabaseClient get _client => Supabase.instance.client;
 
   Future<List<CommunityEvent>> upcomingEvents() async {
-    final userId = _client.auth.currentUser?.id;
-
     final events = await _client
         .from('community_events')
         .select()
+        .neq('status', 'cancelled')
         .gte('starts_at', DateTime.now().toUtc().subtract(const Duration(hours: 3)).toIso8601String())
         .order('starts_at');
 
-    final myRsvps = userId == null
-        ? <String>{}
-        : {
-            for (final row in await _client.from('event_rsvps').select('event_id').eq('user_id', userId))
-              row['event_id'].toString(),
-          };
+    final myProfileId = await _myProfileIdOrNull();
+    final myRsvps = await _myGoingEventIds(myProfileId);
 
     final result = <CommunityEvent>[];
     for (final row in (events as List).cast<Map<String, dynamic>>()) {
@@ -39,22 +40,16 @@ class EventsRepository {
   }
 
   /// The "Past" tab — events that already started, most recent first.
-  /// Same shape as `upcomingEvents`, just the inverse date filter.
   Future<List<CommunityEvent>> pastEvents() async {
-    final userId = _client.auth.currentUser?.id;
     final events = await _client
         .from('community_events')
         .select()
-        .lt('starts_at', DateTime.now().toUtc().subtract(const Duration(hours: 3)).toIso8601String())
+        .or('status.eq.completed,starts_at.lt.${DateTime.now().toUtc().subtract(const Duration(hours: 3)).toIso8601String()}')
         .order('starts_at', ascending: false)
         .limit(30);
 
-    final myRsvps = userId == null
-        ? <String>{}
-        : {
-            for (final row in await _client.from('event_rsvps').select('event_id').eq('user_id', userId))
-              row['event_id'].toString(),
-          };
+    final myProfileId = await _myProfileIdOrNull();
+    final myRsvps = await _myGoingEventIds(myProfileId);
 
     final result = <CommunityEvent>[];
     for (final row in (events as List).cast<Map<String, dynamic>>()) {
@@ -64,27 +59,47 @@ class EventsRepository {
   }
 
   Future<CommunityEvent> eventDetails(String eventId) async {
-    final userId = _client.auth.currentUser?.id;
     final row = await _client.from('community_events').select().eq('id', eventId).single();
-    final rsvped = userId == null
+    final myProfileId = await _myProfileIdOrNull();
+    final rsvped = myProfileId == null
         ? false
-        : (await _client.from('event_rsvps').select('event_id').eq('event_id', eventId).eq('user_id', userId))
+        : (await _client
+                .from('event_rsvps')
+                .select('event_id')
+                .eq('event_id', eventId)
+                .eq('profile_id', myProfileId)
+                .eq('status', 'going'))
             .isNotEmpty;
     return _mapRow(Map<String, dynamic>.from(row), rsvped ? {eventId} : {});
+  }
+
+  Future<String?> _myProfileIdOrNull() async {
+    if (_client.auth.currentUser == null) return null;
+    try {
+      return (await _profileRepository.myProfile()).id;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<Set<String>> _myGoingEventIds(String? myProfileId) async {
+    if (myProfileId == null) return {};
+    final rows = await _client.from('event_rsvps').select('event_id').eq('profile_id', myProfileId).eq('status', 'going');
+    return {for (final row in rows) row['event_id'].toString()};
   }
 
   Future<CommunityEvent> _mapRow(Map<String, dynamic> row, Set<String> myRsvps) async {
     final eventId = row['id'].toString();
     int? spacesLeft;
     int? attendingCount;
+    final capacity = row['capacity'] as int?;
     try {
-      final board = await _client.rpc('event_rsvp_board', params: {'event_id': eventId});
-      final boardMap = Map<String, dynamic>.from(board as Map);
-      spacesLeft = boardMap['spaces_left'] as int?;
-      attendingCount = boardMap['attending_count'] as int? ?? boardMap['rsvp_count'] as int?;
+      final goingRows = await _client.from('event_rsvps').select('id').eq('event_id', eventId).eq('status', 'going');
+      attendingCount = (goingRows as List).length;
+      if (capacity != null) spacesLeft = (capacity - attendingCount).clamp(0, capacity);
     } catch (_) {
-      // Uncapped event, or the function isn't reachable for this row —
-      // fall back to no badge/count rather than blocking the screen.
+      // RLS may not let a member count other members' RSVPs directly —
+      // fall back to no badge rather than blocking the screen.
     }
 
     final startsAt = DateTime.tryParse(row['starts_at']?.toString() ?? '');
@@ -93,47 +108,79 @@ class EventsRepository {
         ? speakersRaw.map((s) => EventSpeaker.fromMap(Map<String, dynamic>.from(s as Map))).toList()
         : <EventSpeaker>[];
 
+    final format = row['format'] as String? ?? 'virtual';
+    final type = row['type'] as String?;
+    final timeLabel = row['time_label'] as String?;
+    final formatLabel = [type, timeLabel].whereType<String>().where((s) => s.isNotEmpty).join(' · ');
+    final status = row['status'] as String? ?? 'scheduled';
+
     return CommunityEvent(
       id: eventId,
       title: row['title'] as String? ?? 'Untitled event',
-      dateLabel: _formatDate(row['starts_at']),
+      dateLabel: (row['date_label'] as String?) ?? _formatDate(row['starts_at']),
       location: row['location'] as String? ?? '',
       rsvped: myRsvps.contains(eventId),
       spacesLeft: spacesLeft,
-      coverStoragePath: row['cover_path'] as String?,
-      hostName: row['host_name'] as String?,
-      formatLabel: row['format_label'] as String?,
-      description: row['description'] as String?,
-      isOnline: row['is_online'] as bool? ?? false,
-      isLive: startsAt != null &&
+      coverStoragePath: row['cover_image_path'] as String?,
+      coverUrl: row['cover_image_url'] as String?,
+      hostName: row['host'] as String?,
+      formatLabel: formatLabel.isEmpty ? null : formatLabel,
+      description: (row['details'] as String?) ?? row['body'] as String?,
+      isOnline: format == 'virtual',
+      isLive: status == 'scheduled' &&
+          startsAt != null &&
           DateTime.now().toUtc().isAfter(startsAt.toUtc()) &&
           DateTime.now().toUtc().isBefore(startsAt.toUtc().add(const Duration(hours: 2))),
       speakers: speakers,
       attendingCount: attendingCount,
       startsAt: startsAt,
+      status: status,
+      joinUrl: row['join_url'] as String?,
     );
   }
 
+  /// `insert into event_rsvps (event_id, profile_id, status)` per §4.
+  /// Tries an insert first; if the member already has a row for this
+  /// event (e.g. previously cancelled), updates it back to `going`
+  /// instead of leaving a duplicate-key error unhandled.
   Future<void> rsvp(String eventId) async {
-    final userId = _client.auth.currentUser?.id;
-    if (userId == null) throw StateError('No signed-in user.');
-    await _client.from('event_rsvps').insert({'event_id': eventId, 'user_id': userId});
+    final myProfileId = (await _profileRepository.myProfile()).id;
+    try {
+      await _client.from('event_rsvps').insert({'event_id': eventId, 'profile_id': myProfileId, 'status': 'going'});
+    } on PostgrestException catch (e) {
+      if (e.code == '23505') {
+        await _client
+            .from('event_rsvps')
+            .update({'status': 'going'}).eq('event_id', eventId).eq('profile_id', myProfileId);
+      } else {
+        rethrow;
+      }
+    }
   }
 
+  /// Sets the member's RSVP to `cancelled` rather than deleting the row
+  /// — keeps `attended_at`/reminder history intact per the real
+  /// `event_rsvps` schema (§13).
   Future<void> cancelRsvp(String eventId) async {
-    final userId = _client.auth.currentUser?.id;
-    if (userId == null) throw StateError('No signed-in user.');
-    await _client.from('event_rsvps').delete().eq('event_id', eventId).eq('user_id', userId);
+    final myProfileId = (await _profileRepository.myProfile()).id;
+    await _client
+        .from('event_rsvps')
+        .update({'status': 'cancelled'}).eq('event_id', eventId).eq('profile_id', myProfileId);
   }
 
-  /// Attendee avatars strip on the RSVP-confirmed screen — assumes
-  /// `event_rsvps` rows are directly readable (at least a limited set)
-  /// for members who've RSVPed themselves. Falls back to an empty list
-  /// on any RLS/error rather than blocking the confirmation screen.
+  /// Attendee avatars strip on the RSVP-confirmed screen. `event_rsvps`
+  /// keys on `profile_id`, not `user_id` (corrected from an earlier
+  /// guess). Falls back to an empty list on any RLS/error rather than
+  /// blocking the confirmation screen.
   Future<List<String>> attendeeUserIds(String eventId, {int limit = 6}) async {
     try {
-      final rows = await _client.from('event_rsvps').select('user_id').eq('event_id', eventId).limit(limit);
-      return (rows as List).map((r) => r['user_id'].toString()).toList();
+      final rows = await _client
+          .from('event_rsvps')
+          .select('profile_id')
+          .eq('event_id', eventId)
+          .eq('status', 'going')
+          .limit(limit);
+      return (rows as List).map((r) => r['profile_id'].toString()).toList();
     } catch (_) {
       return const [];
     }

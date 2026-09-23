@@ -9,6 +9,58 @@ things in prose rather than giving the exact schema. Cross-check every
 item in §3 against `src/integrations/supabase/types.ts` once you have
 read access to it.
 
+## 0. September 2026 rewrite against the v2 integration guide
+
+Everything below this section was written against **v1** of the
+integration guide, which described tables in prose without giving exact
+schemas — so this app's first pass had to *guess* a lot of column and
+table names (flagged throughout as "assumed"). On 21 September 2026 the
+Covenant Connect team supplied a **v2 guide**, "generated from the live
+database and running code, so every table, column and rule matches the
+system as it is today." That guide confirmed nearly every one of those
+guesses was wrong in specific, checkable ways, and the whole app was
+rewritten against it. The old §3 table below is kept for history but is
+now **superseded** — treat this section as the current source of truth
+and the rest of the document as background on *why* things are shaped
+the way they are, not as the current schema.
+
+**The identity map that matters most:** `profiles.id` (not
+`auth.users.id`) is the key almost every table uses. `profiles.user_id`
+is the only link back to the auth account. Several v1-era repositories
+wrongly used the auth user id where a `profiles.id` was required.
+
+**Corrected in this pass (real column/table names, all confirmed by v2):**
+
+| Area | Was assumed (v1) | Actually is (v2) |
+| --- | --- | --- |
+| Profile | `name`, `values`, `preferred_min_age/max_age`, `last_active` | `full_name`, `core_values`, `match_age_min/max`, `last_seen_at` |
+| Media ownership | `profile_media.user_id` | `profile_media.profile_id` (no `user_id` column exists at all) |
+| Connections | `connection_requests.requester_profile_id`/`target_profile_id` | `requester_id`/`addressee_id` |
+| Likes/views | `user_id`/`profile_id` | `profile_likes.liker_id`/`liked_id`, `profile_views.viewer_id`/`viewed_id` |
+| Saved matches | a target-profile-id column | `saved_matches` has only `profile_id` (me) + `candidate_key` (text) — no target-profile FK at all |
+| Messaging | `messages.connection_id` (a thread FK) | **no such column** — a thread is just `sender_id`/`recipient_id` (both `profiles.id`) compared directly |
+| Message reactions/reports | `user_id` | `profile_id` |
+| Events | `host_name`, `format_label`, `is_online`, `cover_path` | `host`, (`type`+`time_label` composed client-side), derived from `format == 'virtual'`, `cover_image_path`/`cover_image_url` |
+| Event RSVPs | `event_rsvps.user_id`, insert/delete | `profile_id`, and RSVPs are `status` transitions (`going`/`cancelled`), not row insert/delete |
+| Ask & Learn | invented question/article split with `answer_count`/`minutes_read`/`featured` | a single Q&A feed: `question`/`answer`/`author`/`likes`/`asked_by` |
+| Daily Wisdom | calendar `date` + `reference` | `date_label` is a sequential "Day N" label tied to `sort_order`, not a calendar date; `wisdom_saves` stores only `wisdom_id` + `reflection_note` (no privacy toggle, no duplicated verse text) |
+| Covenant Sound | self-hosted audio, `sound_packs` (curated bundles), `sound_challenge_participants` | YouTube-based (`youtube_url`/`thumbnail_url`), `sound_categories` (fixed library sections, not member bundles), per-day progress in `sound_challenge_progress` (no participants table) |
+| Sound likes/saves/reflections | `sound_id`/`user_id` | `content_id`/`profile_id` |
+| Sparks marketplace | one flat `sparks` table | `vendors` + `spark_services` + `spark_orders`, with real commission/refund/dispute tracking — see §3 below |
+| Membership pricing | `platform_settings` table | **doesn't exist at all** — see §3 |
+| Notifications | `user_id`, `body`, `read` boolean | `profile_id`, `description`, `read_at` timestamp |
+| Love Stories | `couple_names`, `status_label`, `cover_path`, `featured`, separate `love_story_submissions` table | `couple`, `detail`, `media_path`/`media_url`, no `featured` column, and members insert straight into `love_stories` itself (no staging table) |
+
+New confirmed systems added in v2 that the app now uses at least
+partially: **Covenant Points** (`credit_wallets`, `credit_ledger`,
+`credit_purchases`, `credit_boosts`, `covenant_points_events`, plus RPCs
+`my_credit_wallet()`, `my_boosts()`, `spend_credits()`, `buy_boost()`),
+**phone-number sharing** (`request_phone_exchange`/
+`respond_phone_exchange`/`revoke_phone_exchange`/`phone_exchange_for`),
+and **genotype** on `profiles`. Only the Covenant Points wallet total is
+wired up so far (`ProfileRepository.covenantPointsTotal()`); the rest
+are confirmed-available RPCs not yet called from any screen.
+
 ## 1. What's wired up
 
 | Area | Files |
@@ -27,9 +79,75 @@ read access to it.
 | Sound (content, likes, saves) | `lib/repositories/sound_repository.dart` |
 | Membership (live pricing, checkout, billing) | `lib/repositories/membership_repository.dart` |
 | Notifications (bell feed, dynamic preferences) | `lib/repositories/notifications_repository.dart` |
+| Love Stories (read-only testimonials, submission form) | `lib/repositories/love_stories_repository.dart` |
 
 Screens now call these repositories instead of `lib/data/mock_data.dart`
-(which is down to just the questionnaire's static option list).
+(which is down to the questionnaire's static option lists plus a small
+client-side rotation of prayer-prompt scriptures for the Home dashboard —
+see §4).
+
+### Second pass: the screens revealed in the later screenshot batch
+
+A second batch of screenshots (dashboard, the rest of the Spotlight
+questionnaire, forgot-password flow, Browse/Chat/Membership variants,
+Community hub, Love Stories, and the real Profile & Settings design)
+added or replaced the following:
+
+| Screen | File | Backend |
+| --- | --- | --- |
+| Home dashboard (replaces Events as the Home tab) | `lib/screens/home/home_dashboard_screen.dart` | `my_profile`, `spotlight_candidates`, `connect_usage`, `sound_content` (first item), `notifications` (unread count) |
+| Full 7-step Spotlight questionnaire | `lib/screens/questionnaire/spotlight_screen.dart` | None yet — answers only leave `QuestionnaireStore` as sign-up metadata (§1) |
+| Spotlight completion screen | `lib/screens/questionnaire/spotlight_welcome_screen.dart` | None — display only |
+| Forgot password / link sent | `lib/screens/auth/forgot_password_screen.dart`, `lib/screens/auth/reset_link_sent_screen.dart` | `auth.resetPasswordForEmail` (existing `AuthRepository` method, just given its own screens) |
+| Change password (with strength checklist) | `lib/screens/auth/reset_password_screen.dart` | `auth.updateUser` (unchanged) |
+| Notifications list | `lib/screens/notifications/notifications_screen.dart` | `notifications` table — this is the screen §4's "no bell UI yet" note asked for |
+| Community hub | `lib/screens/community/community_hub_screen.dart` | `community_events` (for the "Happening now" card); the other five tiles route to their own screens |
+| Love Stories | `lib/screens/community/love_stories_screen.dart` | `love_stories` (read), `love_story_submissions` (write, via "Share your story") — **new tables, not in the original guide**, see §3 |
+| Ask & Learn / Daily Wisdom / Sparks | `lib/screens/community/coming_soon_screen.dart` (shared placeholder) | Superseded in the third pass below — these three now have real screens |
+
+### Third pass: Events detail/RSVP, Ask & Learn, Daily Wisdom, Covenant Sound revamp, Sparks
+
+A third batch of screenshots (Events list with Upcoming/Live/Past tabs,
+an event detail + RSVP bottom sheet + "You're going" confirmation, Ask &
+Learn, Daily Wisdom, a revamped Covenant Sound hub + teaching detail +
+full-screen player, and a full Sparks marketplace) added or replaced the
+following. Every table below marked **"new, not in the original guide"**
+was invented for this pass — none of them appear in the integration
+guide's table list, so treat the column names as a starting guess, not a
+contract, and expect a `relation "..." does not exist` Postgrest error
+until the backend team builds them (several repositories below already
+catch that and degrade gracefully rather than crashing).
+
+| Screen | File | Backend |
+| --- | --- | --- |
+| Events list (Upcoming/Live/Past tabs, featured card) | `lib/screens/events/events_screen.dart` | `community_events`, `event_rsvp_board()` |
+| Event detail + RSVP bottom sheet | `lib/screens/events/event_detail_screen.dart` | `community_events` (single row), `event_rsvps` (insert/delete), `event_rsvp_board()` |
+| RSVP-confirmed ("You're going") | `lib/screens/events/event_confirmed_screen.dart` | Same as detail, plus `attendeeUserIds()` for the avatar strip. "Add to calendar" / "Share" / "Remind me" are **UI-only** — no calendar-export or reminder-scheduling call exists in the guide |
+| Ask & Learn | `lib/screens/community/ask_learn_screen.dart`, `lib/repositories/ask_learn_repository.dart` | `community_questions` — **new table, not in the original guide** |
+| Daily Wisdom | `lib/screens/community/daily_wisdom_screen.dart`, `lib/repositories/daily_wisdom_repository.dart` | `daily_wisdom` (today's row) + `saved_wisdom` (a member's saved reflections) — **new tables**; falls back to the existing client-side `MockData.promptForToday()` rotation if `daily_wisdom` doesn't exist yet |
+| Covenant Sound hub (now-playing hero, Packs, Challenges) | `lib/screens/sound/sound_screen.dart` | `sound_content` (existing) + `sound_packs` / `sound_challenges` / `sound_challenge_participants` — **new tables**; both sections silently show nothing if their table doesn't exist, rather than erroring the whole hub |
+| Sound teaching detail (player UI, like/save/share, reflections) | `lib/screens/sound/sound_detail_screen.dart` | `sound_content` (single row), `sound_likes`/`sound_saves` (existing toggle methods), `sound_reflections` — this pass adds the **read** side (`SoundRepository.reflections()`); writing already existed |
+| Full-screen "Now Playing" player | `lib/screens/sound/now_playing_screen.dart` | `sound_content` (current + up-next list). **Playback is UI-only** — no audio-player package is in `pubspec.yaml`, and `pub get` couldn't be run in the sandbox this was built in to add one. The play/pause button and scrub bar are a local animation only; wire `just_audio` or `audioplayers` against `SoundItem.audioUrl` to make it real |
+| Sparks marketplace (grid + "Your orders") | `lib/screens/sparks/sparks_screen.dart` | `sparks`, `spark_orders` (count only) — **new tables** |
+| Spark detail | `lib/screens/sparks/spark_detail_screen.dart` | `sparks` (single row) |
+| Send this Spark (recipient, note, address, price breakdown) | `lib/screens/sparks/send_spark_screen.dart` | Recipient list from the existing `SpotlightRepository.myAcceptedConnections()` + `ProfileRepository.profileDetails()` (same resolution ChatListScreen already does); checkout via `PublicApiClient.post('/api/public/start-spark-checkout', ...)` — **not a confirmed endpoint**, same honest pattern as membership checkout: a 404 shows "not available yet" rather than faking success |
+| Spark sent confirmation | `lib/screens/sparks/spark_sent_screen.dart` | `spark_orders` (single row, re-fetched by id) — reached **only** on a genuine successful checkout response |
+| Your orders list | `lib/screens/sparks/spark_orders_screen.dart` | `spark_orders` — no screenshot was supplied for this specific list; it's a plain list built from the same table the other two Sparks screens already read, not a separate assumption |
+
+The Events route also gained nested detail/confirmation routes
+(`/community/events/:id`, `/community/events/:id/confirmed`), Covenant
+Sound gained `/community/sound/:id` and
+`/community/sound/now-playing/:id`, and Sparks gained
+`/community/sparks/:id`, `/community/sparks/:id/send`,
+`/community/sparks/sent/:orderId`, and `/community/sparks/orders` — see
+the updated route map in README.md.
+
+The bottom nav also changed shape: **Home / Matches / Chats / Community /
+Profile**, replacing the original Home / Browse / Chats / Sound /
+Profile. "Browse" is now reached at `/matches` (same `BrowseScreen`,
+just a renamed route); "Sound" moved under Community
+(`/community/sound`, same `SoundScreen`); Events moved under Community
+too (`/community/events`, same `EventsScreen`).
 
 ## 2. Native setup still required
 
@@ -86,30 +204,46 @@ configured on their end (Lovable) to validate the ID token.
 state this host explicitly. Confirm with the team before wiring up any
 payment flow.
 
-## 3. Schema assumptions to verify against `types.ts`
+## 3. Schema status — confirmed (v2) vs. still unconfirmed
 
-The guide describes every table's *purpose* but not always its exact
-columns. Everywhere this code had to assume a column name, it's called
-out in a doc comment at the point of use — this section just collects
-them in one place so you can review them in one pass.
+Everything in the table below labeled **confirmed** matches a real
+table/column/RPC name in the v2 guide's table reference (§13) or its
+common-fetches/common-writes lists (§3/§4) — these are no longer
+assumptions. Everything labeled **unconfirmed** is still a guess this
+code has to make because the v2 guide doesn't cover it either (mostly
+the `/api/public/...` REST endpoints, which the guide describes only as
+"server functions" without exact routes/payloads).
 
-| Table | Assumed columns | Where |
-| --- | --- | --- |
-| `profiles` | `id`, `user_id`, `name`, `contact_email`, `phone`, `whatsapp`, `instagram`, `age`, `gender`, `location`, `denomination`, `church_role`, `profession`, `marital_status`, `goal`, `timeline`, `approach`, `values`, `interests`, `traits`, `membership_tier`, `is_verified`, `photo_url`, `preferred_min_age`, `preferred_max_age`, `last_active` | `lib/models/profile.dart` |
-| `connection_requests` | `id`, `requester_profile_id`, `target_profile_id`, `status` — assumed **profile ids on both sides**, with RLS joining through `profiles.user_id = auth.uid()` | `lib/repositories/spotlight_repository.dart` |
-| `warm_intro_requests` | `requester_profile_id`, `target_profile_id`, `note` | same file |
-| `saved_matches` / `profile_likes` / `profile_views` | `user_id` (the acting member's own auth id) + `profile_id` (target) / `viewer_id` | same file |
-| `messages` | `id`, `connection_id` (assumed FK to `connection_requests.id`), `sender_id`, `body`, `created_at` | `lib/models/message.dart`, `lib/repositories/messaging_repository.dart` |
-| `community_events` | `id`, `title`, `starts_at`, `location`, `cover_path` | `lib/repositories/events_repository.dart` |
-| `event_rsvps` | `event_id`, `user_id` | same file |
-| `sound_content` | `id`, `title`, `category`, `duration_label`, `thumbnail_path`, `created_at` | `lib/repositories/sound_repository.dart` |
-| `sound_likes` / `sound_saves` | `sound_id`, `user_id` | same file |
-| `platform_settings` | rows keyed by `tier`, with `price_ngn`, `features_summary`, `is_most_chosen` | `lib/repositories/membership_repository.dart` |
-| `notification_preferences` | unknown exact columns — **handled by rendering whatever boolean columns come back** rather than hard-coding names (see §4 below) | `lib/repositories/notifications_repository.dart`, `lib/screens/settings/profile_settings_screen.dart` |
-| `spotlight_candidates()` return shape | `key`/`candidate_key`/`id`, `profile_id`, `name`, `age`, `location`, `marital_status`, `is_verified`, `tags`, `photo_url` | `lib/models/spotlight_candidate.dart` |
+| Table / RPC | Status | Notes | Where |
+| --- | --- | --- | --- |
+| `profiles`, `connection_requests`, `messages`, `profile_likes`, `profile_views`, `saved_matches`, `warm_intro_requests` | **Confirmed** | See §0's table for the exact column corrections applied | `lib/models/profile.dart`, `lib/repositories/spotlight_repository.dart`, `lib/repositories/messaging_repository.dart` |
+| `community_events`, `event_rsvps` | **Confirmed** | `host`, `format`, `cover_image_path`/`cover_image_url`, `details`; RSVPs are `status` transitions, not insert/delete. `event_rsvp_board()` is **not** in the guide — replaced with a direct count query on `event_rsvps` | `lib/models/community_event.dart`, `lib/repositories/events_repository.dart` |
+| `community_questions` | **Confirmed** | Single Q&A feed (`question`/`answer`/`author`/`likes`/`asked_by`), not the invented article/question split. `author`/`date_label` look trigger-filled on insert (not asserted client-side) | `lib/models/community_question.dart`, `lib/repositories/ask_learn_repository.dart` |
+| `daily_wisdom`, `wisdom_saves` | **Confirmed** | `date_label` is a sequential "Day N" label matched via `sort_order` (day-of-year rotation), not a calendar date; `wisdom_saves` has no privacy toggle | `lib/models/daily_wisdom.dart`, `lib/repositories/daily_wisdom_repository.dart` |
+| `sound_content`, `sound_categories`, `sound_likes`, `sound_saves`, `sound_reflections`, `sound_challenges`, `sound_challenge_progress` | **Confirmed** | YouTube-based content; `sound_categories` replaces the invented `sound_packs`; progress is per-day, no participants table | `lib/repositories/sound_repository.dart`, `lib/models/sound_item.dart`, `lib/models/sound_pack.dart` |
+| `vendors`, `spark_services`, `spark_orders` | **Confirmed** | Replaces the invented flat `sparks` table entirely. `spark_orders` insert is confirmed directly allowed by RLS ("Members create their own spark orders") — see the unconfirmed row below for what that insert doesn't cover | `lib/models/spark.dart`, `lib/repositories/sparks_repository.dart` |
+| `credit_wallets`, `credit_ledger`, `credit_purchases`, `credit_boosts`, `covenant_points_events`, `my_credit_wallet()` | **Confirmed** | Only the wallet total is read so far (`ProfileRepository.covenantPointsTotal()`); ledger/boosts/spend RPCs are available but not called from any screen yet | `lib/repositories/profile_repository.dart` |
+| `subscriptions`, `membership_invoices` | **Confirmed** (read-only for members) | No insert/update rule is listed for members on `subscriptions` — upgrading/cancelling still requires the backend | `lib/repositories/membership_repository.dart` |
+| `notifications`, `notification_preferences` | **Confirmed** | `profile_id` (not `user_id`), `read_at` (not a boolean), `description` (not `body`). Preference columns are fully listed in §13 but still rendered dynamically rather than hard-coded (see §4 below) | `lib/repositories/notifications_repository.dart` |
+| `love_stories` | **Confirmed** | No `love_story_submissions` staging table — members insert straight into `love_stories`; this app sets `status: 'pending'` on submission as the considerate reading of the moderation columns present, not because RLS enforces it | `lib/models/love_story.dart`, `lib/repositories/love_stories_repository.dart` |
+| Membership pricing | **Unconfirmed — no source exists** | There is **no `platform_settings` table and no documented pricing endpoint** in v2. `MembershipRepository.fetchPlans()` now shows hard-coded placeholder NGN prices, clearly flagged in its doc comment, pending a real pricing source from the team | `lib/repositories/membership_repository.dart` |
+| `/api/public/start-checkout`, `/api/public/start-spark-checkout` (removed), `/api/public/cancel-auto-renew` | **Unconfirmed endpoints** | The guide describes membership/Points checkout as "a server function" without a route. Sparks checkout no longer uses a guessed endpoint at all — it inserts into `spark_orders` directly (RLS-confirmed) instead; see the note above for what that insert doesn't cover (actual payment collection) | `lib/repositories/membership_repository.dart`, `lib/repositories/sparks_repository.dart` |
+| `spotlight_candidates()`, `spotlight_candidate_details()`, `spotlight_resolve_candidate()`, `touch_last_seen()`, `media_upload_usage()`/`media_tier_limits()` | **Unconfirmed** | Not in v2's function list; kept functional (Home/Browse would otherwise have nothing to show) but flagged — `featured_members` is the likely real replacement for spotlight if these turn out to be gone | `lib/repositories/spotlight_repository.dart`, `lib/repositories/media_repository.dart` |
+| `connect_usage()` return shape | **Unconfirmed** | Exact key names for "connects used today"/"daily limit" aren't given. `HomeDashboardScreen._extractInt` tries several likely keys and falls back to 0 | `lib/screens/home/home_dashboard_screen.dart` |
+| `EventSpeaker` (`community_events.speakers` inner shape) | **Unconfirmed** | `speakers` is confirmed `jsonb`, but every example row is `[]`, so its inner object shape is still a guess | `lib/models/community_event.dart` |
+| `spark_services.image_url` / `vendors.logo_url` | **Unconfirmed shape** | Named `_url` but live under a *private* storage bucket (`spark-images`) per §10 — could be a plain external URL or a storage path needing a signed link. `RemoteImage` tries both | `lib/widgets/remote_image.dart` |
 
 None of these need a client-side change if they're wrong — each is
 isolated to the one file listed, so a mismatch is a one-file fix.
+
+**`profiles.age`** is a number, but the Spotlight questionnaire's age
+step collects a *bracket* ("25-30") to match the design. The bracket
+string itself is what's sent as sign-up metadata (key `age_bracket`) —
+nothing currently converts it to a single representative int for
+`profiles.age`. If the backend trigger that reads sign-up metadata
+expects a plain integer age, either add that conversion in
+`SpotlightScreen` before sign-up, or have the trigger parse the bracket
+itself.
 
 ## 4. Deliberate design choices worth knowing about
 

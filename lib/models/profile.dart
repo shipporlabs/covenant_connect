@@ -1,13 +1,19 @@
-/// Mirrors the `profiles` table as described in §2 of the integration
-/// guide. The guide points at `src/integrations/supabase/types.ts` in the
-/// web repo as the authoritative column list — treat this class as a
-/// best-effort model built from the guide's prose description, and
-/// regenerate/adjust it once you have read access to that file.
+/// Mirrors the real `profiles` table per the v2 integration guide
+/// (§13 "Member identity" → `profiles`). Field names below are the
+/// **Dart-side** (camelCase) names used throughout the UI — `fromMap`
+/// is what actually maps them onto the real column names, which differ
+/// from the Dart names in several places (e.g. `full_name`, not `name`;
+/// `core_values`, not `values`). Keeping the Dart-side names stable
+/// means screens didn't need touching when the real schema turned out
+/// to differ from the earlier guess — only this file's `fromMap`
+/// changed.
 ///
-/// Every field is nullable except the ones the guide calls out as always
-/// present (`id`, `userId`) — `profile_details()` strips contact fields
-/// for tiers that haven't unlocked them, so most of this can legitimately
-/// come back null for someone else's profile.
+/// `profile_details()` strips contact fields for tiers that haven't
+/// unlocked them (§5 "Visibility": email/Instagram from Silver,
+/// phone/WhatsApp from Gold; pastor fields are never shown to other
+/// members) — most of this can legitimately come back null for someone
+/// else's profile, which is why almost everything but `id`/`userId` is
+/// nullable.
 class Profile {
   Profile({
     required this.id,
@@ -23,15 +29,26 @@ class Profile {
     this.denomination,
     this.churchRole,
     this.profession,
+    this.education,
     this.maritalStatus,
     this.goal,
     this.timeline,
     this.approach,
+    this.loveLanguage,
+    this.accountability,
+    this.faithLevel,
+    this.headline,
+    this.quote,
+    this.genotype,
     this.values = const [],
     this.interests = const [],
     this.traits = const [],
+    this.practices = const [],
+    this.lifestyle = const [],
     this.membershipTier,
     this.isVerified = false,
+    this.isPremium = false,
+    this.isStaff = false,
     this.photoUrl,
     this.preferredMinAge,
     this.preferredMaxAge,
@@ -40,6 +57,8 @@ class Profile {
 
   final String id;
   final String userId;
+
+  /// Maps onto `profiles.full_name`.
   final String? name;
   final String? contactEmail;
   final String? phone;
@@ -51,24 +70,46 @@ class Profile {
   final String? denomination;
   final String? churchRole;
   final String? profession;
+  final String? education;
   final String? maritalStatus;
   final String? goal;
   final String? timeline;
   final String? approach;
+  final String? loveLanguage;
+  final String? accountability;
+  final String? faithLevel;
+  final String? headline;
+  final String? quote;
+
+  /// `AA`, `AS`, `AC`, `SS`, `SC`, `CC` — never shown unless the member
+  /// chose to state it; never inferred.
+  final String? genotype;
+
+  /// Maps onto `profiles.core_values`.
   final List<String> values;
   final List<String> interests;
   final List<String> traits;
+  final List<String> practices;
+  final List<String> lifestyle;
 
-  /// One of: seeker, silver, gold, platinum (read the exact strings from
-  /// `platform_settings`/the backend rather than hard-coding a mapping).
+  /// One of: seeker, silver, gold, platinum (§9's `subscriptions.tier`
+  /// values; `profiles.membership_tier` defaults to `'free'` until the
+  /// first checkout completes — treat `'free'` the same as `seeker` for
+  /// display).
   final String? membershipTier;
   final bool isVerified;
+  final bool isPremium;
+  final bool isStaff;
 
   /// Storage path inside `profile-photos`, not a URL — always resolve
   /// through SignedUrlCache before rendering.
   final String? photoUrl;
+
+  /// Maps onto `profiles.match_age_min` / `match_age_max`.
   final int? preferredMinAge;
   final int? preferredMaxAge;
+
+  /// Maps onto `profiles.last_seen_at`.
   final DateTime? lastActive;
 
   factory Profile.fromMap(Map<String, dynamic> map) {
@@ -80,8 +121,8 @@ class Profile {
 
     return Profile(
       id: map['id'].toString(),
-      userId: map['user_id'].toString(),
-      name: map['name'] as String?,
+      userId: (map['user_id'] ?? '').toString(),
+      name: map['full_name'] as String?,
       contactEmail: map['contact_email'] as String?,
       phone: map['phone'] as String?,
       whatsapp: map['whatsapp'] as String?,
@@ -92,23 +133,35 @@ class Profile {
       denomination: map['denomination'] as String?,
       churchRole: map['church_role'] as String?,
       profession: map['profession'] as String?,
+      education: map['education'] as String?,
       maritalStatus: map['marital_status'] as String?,
       goal: map['goal'] as String?,
       timeline: map['timeline'] as String?,
       approach: map['approach'] as String?,
-      values: asStringList(map['values']),
+      loveLanguage: map['love_language'] as String?,
+      accountability: map['accountability'] as String?,
+      faithLevel: map['faith_level'] as String?,
+      headline: map['headline'] as String?,
+      quote: map['quote'] as String?,
+      genotype: map['genotype'] as String?,
+      values: asStringList(map['core_values']),
       interests: asStringList(map['interests']),
       traits: asStringList(map['traits']),
+      practices: asStringList(map['practices']),
+      lifestyle: asStringList(map['lifestyle']),
       membershipTier: map['membership_tier'] as String?,
       isVerified: map['is_verified'] as bool? ?? false,
+      isPremium: map['is_premium'] as bool? ?? false,
+      isStaff: map['is_staff'] as bool? ?? false,
       photoUrl: map['photo_url'] as String?,
-      preferredMinAge: map['preferred_min_age'] as int?,
-      preferredMaxAge: map['preferred_max_age'] as int?,
-      lastActive: map['last_active'] != null ? DateTime.tryParse(map['last_active'].toString()) : null,
+      preferredMinAge: map['match_age_min'] as int?,
+      preferredMaxAge: map['match_age_max'] as int?,
+      lastActive: map['last_seen_at'] != null ? DateTime.tryParse(map['last_seen_at'].toString()) : null,
     );
   }
 
-  String get displayTier => membershipTier == null
-      ? 'Seeker'
-      : membershipTier![0].toUpperCase() + membershipTier!.substring(1).toLowerCase();
+  String get displayTier {
+    final tier = (membershipTier == null || membershipTier == 'free') ? 'seeker' : membershipTier!;
+    return tier[0].toUpperCase() + tier.substring(1).toLowerCase();
+  }
 }

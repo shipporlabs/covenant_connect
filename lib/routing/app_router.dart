@@ -261,7 +261,7 @@ final GoRouter appRouter = GoRouter(
     GoRoute(
       path: '/chats/:id',
       parentNavigatorKey: rootNavigatorKey,
-      builder: (context, state) => ConversationScreen(conversationId: state.pathParameters['id']!),
+      builder: (context, state) => ConversationScreen(otherProfileId: state.pathParameters['id']!),
     ),
     GoRoute(
       path: '/notifications',

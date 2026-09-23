@@ -9,6 +9,7 @@ import '../../theme/app_dimens.dart';
 import '../../theme/app_text_styles.dart';
 import '../../widgets/app_button.dart';
 import '../../widgets/member_avatar.dart';
+import '../../widgets/remote_image.dart';
 
 /// A single Spark's detail page: image, vendor row, description,
 /// price/delivery/ready-in info, and "Send this Spark". Reached at
@@ -75,7 +76,7 @@ class _SparkDetailScreenState extends State<SparkDetailScreen> {
                               child: SizedBox(
                                 height: 190,
                                 width: double.infinity,
-                                child: MemberAvatar(storagePath: spark.coverStoragePath, bucket: AppConfig.bucketEventMedia),
+                                child: RemoteImage(url: spark.imageUrl, bucket: AppConfig.bucketSparkImages),
                               ),
                             ),
                             const SizedBox(height: AppDimens.space4),
@@ -102,9 +103,9 @@ class _SparkDetailScreenState extends State<SparkDetailScreen> {
                                 children: [
                                   _InfoRow(icon: Icons.payments_outlined, label: 'Price', value: spark.priceLabel),
                                   const SizedBox(height: AppDimens.space2),
-                                  _InfoRow(icon: Icons.local_shipping_outlined, label: 'Delivery', value: spark.deliveryLabel ?? 'Digital / in-app'),
+                                  _InfoRow(icon: Icons.local_shipping_outlined, label: 'Delivery', value: spark.deliveryLabel),
                                   const SizedBox(height: AppDimens.space2),
-                                  _InfoRow(icon: Icons.schedule, label: 'Ready in', value: spark.readyInLabel ?? '1-2 days'),
+                                  _InfoRow(icon: Icons.schedule, label: 'Ready in', value: spark.readyInLabel),
                                 ],
                               ),
                             ),

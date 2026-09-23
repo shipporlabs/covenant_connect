@@ -1,13 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
-import '../../config/app_config.dart';
 import '../../models/sound_item.dart';
 import '../../repositories/sound_repository.dart';
 import '../../services/backend_error.dart';
 import '../../theme/app_colors.dart';
 import '../../theme/app_dimens.dart';
 import '../../theme/app_text_styles.dart';
-import '../../widgets/member_avatar.dart';
+import '../../widgets/sound_thumbnail.dart';
 
 /// Full-screen "Now Playing" player — scrub bar, transport controls, and
 /// an up-next queue drawn from the rest of the catalog. No
@@ -86,7 +85,7 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                           child: SizedBox(
                             width: 260,
                             height: 260,
-                            child: MemberAvatar(storagePath: item.thumbnailStoragePath, bucket: AppConfig.bucketSoundThumbnails, borderRadius: AppDimens.radiusCard),
+                            child: SoundThumbnail(storagePath: item.thumbnailStoragePath, url: item.thumbnailUrl, borderRadius: AppDimens.radiusCard, seed: item.avatarSeed),
                           ),
                         ),
                         const SizedBox(height: AppDimens.space5),
@@ -148,7 +147,7 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                                       SizedBox(
                                         width: 38,
                                         height: 38,
-                                        child: MemberAvatar(storagePath: track.thumbnailStoragePath, bucket: AppConfig.bucketSoundThumbnails, borderRadius: AppDimens.radiusCard),
+                                        child: SoundThumbnail(storagePath: track.thumbnailStoragePath, url: track.thumbnailUrl, borderRadius: AppDimens.radiusCard, seed: track.avatarSeed),
                                       ),
                                       const SizedBox(width: AppDimens.space3),
                                       Expanded(
