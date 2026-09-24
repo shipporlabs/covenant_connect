@@ -1,54 +1,93 @@
 import 'package:supabase_flutter/supabase_flutter.dart';
-import '../models/spotlight_candidate.dart';
+import '../models/match_card.dart';
+import '../models/members_result.dart';
+import '../services/public_api_client.dart';
 import 'profile_repository.dart';
 
 /// Matching & connections. Every number here (daily matches, Pray &
 /// Connect count, "who viewed me") must come from live calls — never
 /// hard-coded — per the v2 guide's §5 "Rules that will reject a write".
 ///
-/// **Not confirmed against the v2 guide:** `spotlight_candidates()`,
-/// `spotlight_candidate_details()` and `spotlight_resolve_candidate()`
-/// (used below for the curated match deck) don't appear anywhere in the
-/// v2 guide's §3/§4/§8 function lists, even though the guide says it was
-/// "generated from the live database and running code" and is meant to
-/// match the system "as it is today". That's not proof they're gone —
-/// §3/§4 aren't claimed to be an exhaustive RPC catalog — but it's worth
-/// confirming with the team before relying on them further. The v2 guide
-/// does confirm a `featured_members` table ("Members promoted on the
-/// Spotlight surface", §13 "Discovery and connection") as a public,
-/// directly-readable alternative; if the RPCs turn out to be gone, that
-/// table plus `profile_likes`/`profile_views`/`connection_requests` is
-/// almost certainly the new shape of this screen.
+/// **The curated match deck and "browse everyone" are now confirmed** by
+/// the v3 mobile API guide ("Mobile API v3 (Matches, Members,
+/// Checkout)"): `GET /api/public/mobile/matches` and
+/// `GET /api/public/mobile/members`. Both replace the earlier
+/// `spotlight_candidates()`/`spotlight_candidate_details()`/
+/// `spotlight_resolve_candidate()` RPCs, which never appeared in either
+/// guide's function lists and are removed here — the v3 guide is
+/// explicit: "Don't try to rebuild them from raw tables. Call these
+/// endpoints instead." Both endpoints return a real `profiles.id`
+/// directly on every row (`id`), so there's no more opaque
+/// "candidate key" indirection or resolve-before-viewing step — opening
+/// a profile is just `ProfileRepository.profileDetails(id)`.
 ///
-/// Everything below this point **is** confirmed against the v2 guide's
-/// §13 table reference and has been corrected accordingly — the previous
-/// version of this file had `connection_requests`, `warm_intro_requests`,
-/// `saved_matches`, `profile_likes` and `profile_views` all keyed on the
-/// wrong columns (guessed before the real schema was available).
+/// Everything below this point is confirmed against the v2 guide's §13
+/// table reference — the previous version of this file had
+/// `connection_requests`, `warm_intro_requests`, `saved_matches`,
+/// `profile_likes` and `profile_views` all keyed on the wrong columns
+/// (guessed before the real schema was available).
 class SpotlightRepository {
-  SpotlightRepository({ProfileRepository? profileRepository})
-      : _profileRepository = profileRepository ?? ProfileRepository();
+  SpotlightRepository({ProfileRepository? profileRepository, PublicApiClient? apiClient})
+      : _profileRepository = profileRepository ?? ProfileRepository(),
+        _api = apiClient ?? PublicApiClient();
 
   final ProfileRepository _profileRepository;
+  final PublicApiClient _api;
 
   SupabaseClient get _client => Supabase.instance.client;
 
-  Future<List<SpotlightCandidate>> spotlightCandidates() async {
-    final result = await _client.rpc('spotlight_candidates');
-    final rows = (result as List).cast<Map<String, dynamic>>();
-    return rows.map(SpotlightCandidate.fromMap).toList();
+  /// Today's curated match deck — confirmed shape (v3 guide):
+  /// `GET /api/public/mobile/matches?seed=0..1`. Pass the same [seed]
+  /// back across a session to keep the same deck on refresh (the guide
+  /// suggests storing one seed per day); omit it to let the server pick.
+  Future<MatchesResult> fetchMatches({double? seed}) async {
+    final result = await _api.get('/api/public/mobile/matches', query: seed == null ? null : {'seed': seed.toString()});
+    return MatchesResult.fromMap(result);
   }
 
-  Future<SpotlightCandidate> candidateDetails(String key) async {
-    final result = await _client.rpc('spotlight_candidate_details', params: {'key': key});
-    final map = result is List ? result.first : result;
-    return SpotlightCandidate.fromMap(Map<String, dynamic>.from(map as Map));
+  /// "Browse everyone" — confirmed shape (v3 guide):
+  /// `GET /api/public/mobile/members`. Filters the member's plan doesn't
+  /// include come back in the result's `ignoredFilters` rather than
+  /// erroring, so the UI can show a lock icon on those controls instead
+  /// of silently dropping the member's choice.
+  Future<MembersResult> fetchMembers({
+    int page = 1,
+    int pageSize = 20,
+    String? search,
+    String? gender,
+    String? goal,
+    String? denomination,
+    String? location,
+    String? timeline,
+    String? faithLevel,
+    int? ageMin,
+    int? ageMax,
+    bool? verified,
+  }) async {
+    final query = <String, String>{
+      'page': page.toString(),
+      'page_size': pageSize.toString(),
+      if ((search ?? '').isNotEmpty) 'search': search!,
+      if (gender != null) 'gender': gender,
+      if (goal != null) 'goal': goal,
+      if (denomination != null) 'denomination': denomination,
+      if (location != null) 'location': location,
+      if (timeline != null) 'timeline': timeline,
+      if (faithLevel != null) 'faith_level': faithLevel,
+      if (ageMin != null) 'age_min': ageMin.toString(),
+      if (ageMax != null) 'age_max': ageMax.toString(),
+      if (verified == true) 'verified': 'true',
+    };
+    final result = await _api.get('/api/public/mobile/members', query: query);
+    return MembersResult.fromMap(result);
   }
 
-  /// Progressively "resolves" (reveals) a candidate — call this when the
-  /// member takes an action that should unlock more detail, per whatever
-  /// UX moment the backend expects it at (e.g. opening the profile).
-  Future<void> resolveCandidate(String key) => _client.rpc('spotlight_resolve_candidate', params: {'key': key});
+  // Another member's full gallery — confirmed by the v3 guide to still
+  // go through `rpc('profile_media_for', { _profile_id })` rather than
+  // reading `profile_media` directly ("it only returns your own
+  // files"). `MediaRepository.profileMediaFor` already calls this RPC;
+  // noted here since the v3 guide calls it out specifically alongside
+  // matches/members.
 
   /// Live quota meter: how many Pray & Connect requests are left today.
   /// Confirmed in §5: "`connect_usage()` returns used, limit and bonus".

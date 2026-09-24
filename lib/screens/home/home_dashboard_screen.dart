@@ -1,10 +1,11 @@
+import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import '../../config/app_config.dart';
 import '../../data/mock_data.dart';
+import '../../models/match_card.dart';
 import '../../models/profile.dart';
 import '../../models/sound_item.dart';
-import '../../models/spotlight_candidate.dart';
 import '../../repositories/notifications_repository.dart';
 import '../../repositories/profile_repository.dart';
 import '../../repositories/sound_repository.dart';
@@ -37,7 +38,8 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen> {
   final _notificationsRepository = NotificationsRepository();
 
   Profile? _profile;
-  List<SpotlightCandidate> _matches = [];
+  List<MatchCard> _matches = [];
+  bool _profileReady = true;
   SoundItem? _featuredSound;
   int _connectsUsed = 0;
   int _connectsLimit = 0;
@@ -56,18 +58,20 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen> {
     try {
       final results = await Future.wait([
         _profileRepository.myProfile(),
-        _spotlightRepository.spotlightCandidates(),
+        _spotlightRepository.fetchMatches(),
         _spotlightRepository.connectUsage(),
         _soundRepository.fetchAll(),
         _notificationsRepository.fetchAll(),
       ]);
 
+      final matchesResult = results[1] as MatchesResult;
       final usage = results[2] as Map<String, dynamic>;
 
       if (mounted) {
         setState(() {
           _profile = results[0] as Profile;
-          _matches = (results[1] as List<SpotlightCandidate>).take(2).toList();
+          _matches = matchesResult.matches.take(2).toList();
+          _profileReady = matchesResult.profileReady;
           _connectsUsed = _extractInt(usage, ['connects_used', 'used', 'matches_used', 'count']);
           _connectsLimit = _extractInt(usage, ['connects_limit', 'limit', 'matches_limit', 'daily_limit']);
           final sounds = results[3] as List<SoundItem>;
@@ -97,27 +101,25 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen> {
     return 0;
   }
 
-  Future<void> _prayAndConnect(SpotlightCandidate candidate) async {
-    final profileId = candidate.profileId;
-    if (profileId == null) return;
-    setState(() => _busyKeys.add(candidate.key));
+  Future<void> _prayAndConnect(MatchCard match) async {
+    if (match.locked) return;
+    setState(() => _busyKeys.add(match.id));
     try {
-      await _spotlightRepository.sendConnectionRequest(profileId);
+      await _spotlightRepository.sendConnectionRequest(match.id);
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Pray & Connect request sent.')));
       }
     } catch (error) {
       if (mounted) BackendError.showSnackBar(context, error);
     } finally {
-      if (mounted) setState(() => _busyKeys.remove(candidate.key));
+      if (mounted) setState(() => _busyKeys.remove(match.id));
     }
   }
 
-  Future<void> _save(SpotlightCandidate candidate) async {
-    final profileId = candidate.profileId;
-    if (profileId == null) return;
+  Future<void> _save(MatchCard match) async {
+    if (match.locked) return;
     try {
-      await _spotlightRepository.saveMatch(profileId);
+      await _spotlightRepository.saveMatch(match.id);
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Saved.')));
     } catch (error) {
       if (mounted) BackendError.showSnackBar(context, error);
@@ -242,7 +244,15 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen> {
                         ],
                       ),
                       const SizedBox(height: AppDimens.space3),
-                      if (_matches.isEmpty)
+                      if (!_profileReady)
+                        Padding(
+                          padding: const EdgeInsets.symmetric(vertical: AppDimens.space4),
+                          child: Text(
+                            "Finish a few more profile answers to start getting matches.",
+                            style: AppTextStyles.secondary(),
+                          ),
+                        )
+                      else if (_matches.isEmpty)
                         Padding(
                           padding: const EdgeInsets.symmetric(vertical: AppDimens.space4),
                           child: Text("No matches yet today — check back soon.", style: AppTextStyles.secondary()),
@@ -250,11 +260,11 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen> {
                       else
                         for (final match in _matches) ...[
                           _MatchPreviewCard(
-                            candidate: match,
-                            busy: _busyKeys.contains(match.key),
+                            match: match,
+                            busy: _busyKeys.contains(match.id),
                             onPrayAndConnect: () => _prayAndConnect(match),
                             onSave: () => _save(match),
-                            onTap: () => context.push('/matches/member/${match.key}'),
+                            onTap: match.locked ? () => context.push('/profile/membership') : () => context.push('/matches/member/${match.id}'),
                           ),
                           const SizedBox(height: AppDimens.space3),
                         ],
@@ -304,16 +314,21 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen> {
   }
 }
 
+/// A single match card. **Locked cards** (v3 guide, explicit
+/// instruction): "blur the photo, show only the initial and add an
+/// Upgrade button. Don't allow connecting." — so a locked card renders a
+/// blurred photo with [MatchCard.initial] overlaid, no Pray & Connect /
+/// Save actions, and taps through to Membership instead of the profile.
 class _MatchPreviewCard extends StatelessWidget {
   const _MatchPreviewCard({
-    required this.candidate,
+    required this.match,
     required this.busy,
     required this.onPrayAndConnect,
     required this.onSave,
     required this.onTap,
   });
 
-  final SpotlightCandidate candidate;
+  final MatchCard match;
   final bool busy;
   final VoidCallback onPrayAndConnect;
   final VoidCallback onSave;
@@ -333,7 +348,27 @@ class _MatchPreviewCard extends StatelessWidget {
                 width: 96,
                 child: GestureDetector(
                   onTap: onTap,
-                  child: MemberAvatar(storagePath: candidate.photoUrl, bucket: AppConfig.bucketProfilePhotos),
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      if (match.locked)
+                        ImageFiltered(
+                          imageFilter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
+                          child: MemberAvatar(storagePath: match.photoUrl, bucket: AppConfig.bucketProfilePhotos),
+                        )
+                      else
+                        MemberAvatar(storagePath: match.photoUrl, bucket: AppConfig.bucketProfilePhotos),
+                      if (match.locked)
+                        Container(
+                          color: Colors.black.withOpacity(0.35),
+                          alignment: Alignment.center,
+                          child: Text(
+                            match.initial ?? '?',
+                            style: AppTextStyles.displaySmall().copyWith(fontSize: 28, color: AppColors.cream),
+                          ),
+                        ),
+                    ],
+                  ),
                 ),
               ),
               Expanded(
@@ -346,38 +381,46 @@ class _MatchPreviewCard extends StatelessWidget {
                       GestureDetector(
                         onTap: onTap,
                         child: Text(
-                          '${candidate.name ?? 'Member'}${candidate.age != null ? ', ${candidate.age}' : ''}',
+                          match.locked
+                              ? '${match.percent ?? '?'}% match'
+                              : '${match.fullName ?? 'Member'}${match.age != null ? ', ${match.age}' : ''}',
                           style: AppTextStyles.displaySmall().copyWith(fontSize: 15),
                         ),
                       ),
                       const SizedBox(height: 2),
                       Text(
-                        [candidate.location, candidate.isVerified ? 'Verified' : null].whereType<String>().join(' · '),
+                        match.locked ? 'Upgrade to see who this is' : (match.location ?? ''),
                         style: AppTextStyles.secondary(),
                       ),
-                      if (candidate.tags.isNotEmpty) ...[
+                      if (!match.locked && match.reasons.isNotEmpty) ...[
                         const SizedBox(height: AppDimens.space2),
-                        Text('"${candidate.tags.first}"', style: AppTextStyles.body().copyWith(fontStyle: FontStyle.italic)),
+                        Text('"${match.reasons.first}"', style: AppTextStyles.body().copyWith(fontStyle: FontStyle.italic)),
                       ],
                       const SizedBox(height: AppDimens.space3),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: SizedBox(
-                              height: 32,
-                              child: PrimaryButton(
-                                label: busy ? '...' : 'Pray & Connect',
-                                onPressed: busy ? null : onPrayAndConnect,
+                      if (match.locked)
+                        SizedBox(
+                          height: 32,
+                          child: PrimaryButton(label: 'Upgrade', onPressed: onTap),
+                        )
+                      else
+                        Row(
+                          children: [
+                            Expanded(
+                              child: SizedBox(
+                                height: 32,
+                                child: PrimaryButton(
+                                  label: busy ? '...' : 'Pray & Connect',
+                                  onPressed: busy ? null : onPrayAndConnect,
+                                ),
                               ),
                             ),
-                          ),
-                          const SizedBox(width: AppDimens.space2),
-                          SizedBox(
-                            height: 32,
-                            child: SecondaryButton(label: 'Save', onPressed: onSave, fullWidth: false),
-                          ),
-                        ],
-                      ),
+                            const SizedBox(width: AppDimens.space2),
+                            SizedBox(
+                              height: 32,
+                              child: SecondaryButton(label: 'Save', onPressed: onSave, fullWidth: false),
+                            ),
+                          ],
+                        ),
                     ],
                   ),
                 ),

@@ -101,8 +101,12 @@ class Profile {
   final bool isPremium;
   final bool isStaff;
 
-  /// Storage path inside `profile-photos`, not a URL — always resolve
-  /// through SignedUrlCache before rendering.
+  /// A full `https://…` URL already, **not** a bucket-relative storage
+  /// path — confirmed by the v3 mobile API guide's example rows
+  /// (`"photo_url":"https://…"`) and matches the v2 guide's own
+  /// common-writes note that upload stores "the signed link" here
+  /// directly. `MemberAvatar` detects this shape itself, so it's safe to
+  /// pass this straight through as `storagePath` everywhere in the app.
   final String? photoUrl;
 
   /// Maps onto `profiles.match_age_min` / `match_age_max`.

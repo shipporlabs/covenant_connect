@@ -61,6 +61,50 @@ and **genotype** on `profiles`. Only the Covenant Points wallet total is
 wired up so far (`ProfileRepository.covenantPointsTotal()`); the rest
 are confirmed-available RPCs not yet called from any screen.
 
+## 0b. September 2026, second pass — the v3 mobile API guide (matches, members, checkout)
+
+A follow-up guide, "Covenant Connect – Mobile API v3 (Matches, Members,
+Checkout)", supplied a few days after the v2 rewrite above, confirms
+three REST endpoints under `/api/public/mobile/...` that replace guesses
+this app was still carrying:
+
+| Was | Now (confirmed by v3) |
+| --- | --- |
+| `spotlight_candidates()` / `spotlight_candidate_details()` / `spotlight_resolve_candidate()` RPCs (flagged "not confirmed" in the v2 pass) | `GET /api/public/mobile/matches` — returns real `profiles.id` directly on every row, no candidate-key indirection or resolve step. The v3 guide is explicit: "Don't try to rebuild them from raw tables. Call these endpoints instead." |
+| Browse screen showing the day's Spotlight deck (no "browse everyone" existed) | `GET /api/public/mobile/members` — a real, paginated, server-filtered "browse everyone" list, with `allowed_filters`/`ignored_filters` telling you which filters the member's plan supports |
+| `POST /api/public/start-checkout` (guessed path, guessed `{tier}` body, guessed `authorization_url` response key) | `POST /api/public/mobile/checkout` — confirmed body shape for both `kind:"membership"` and `kind:"points"`, confirmed `{"url": "..."}` response, confirmed `400 {"error":"..."}` error shape, confirmed the 7-Day Gold Pass is exactly `tier:"gold", interval:"week"` |
+| No payment-confirmation polling at all | `GET /api/public/mobile/checkout-status` — poll every 3s for up to 60s after the checkout webview closes; the webhook (not the poll) is still the only thing that actually grants anything |
+| `AppConfig.publicApiBaseUrl` marked "assumed" | **Confirmed** — the v3 guide states it directly as its own "Base URL" line |
+| `401` handling (none) | Confirmed troubleshooting note: "the token has expired. Call `supabase.auth.refreshSession()`" — `PublicApiClient` now does this automatically, once, before giving up |
+| `Profile.photoUrl`/`MatchCard.photoUrl` treated as a bucket-relative storage path everywhere it was passed to `MemberAvatar` | **Wrong** — v3's example rows show `"photo_url":"https://…"`, a full URL already (matching the v2 guide's own upload note: "store the signed link on `profiles.photo_url`"). `MemberAvatar` now detects an `http(s)` value and renders it directly instead of trying to sign it as a path — fixed at the widget level so every call site benefits without individual changes |
+
+Files touched in this pass: `lib/services/public_api_client.dart` (401
+refresh-and-retry, structured `{"error":"..."}` parsing), `lib/repositories/membership_repository.dart`
+(`startCheckout`/`startGoldPassCheckout`/new `startPointsCheckout`/new
+`checkoutStatus`), `lib/models/checkout_status.dart` (new),
+`lib/screens/membership/membership_screen.dart` (actually opens the
+checkout URL via `url_launcher` and polls status on app resume, plus a
+"Buy Covenant Points" bundle picker), `lib/repositories/spotlight_repository.dart`
+(`fetchMatches`/`fetchMembers` replacing the three RPC calls),
+`lib/models/match_card.dart` and `lib/models/members_result.dart` (new,
+replacing `lib/models/spotlight_candidate.dart`, deleted),
+`lib/screens/home/home_dashboard_screen.dart` (locked-card blur/initial/
+Upgrade treatment per the guide's explicit UI instruction),
+`lib/screens/browse/browse_screen.dart` (rebuilt as a real paginated
+member browser), `lib/screens/profile/member_profile_screen.dart`
+(simplified — no more candidate resolution before loading a profile),
+and `lib/widgets/member_avatar.dart` (the URL-vs-storage-path fix
+above).
+
+**Still unconfirmed after v3:** the Covenant Points bundle identifiers
+(`startPointsCheckout`'s `bundle` param) — the guide confirms the
+request *shape* (`{"kind":"points","bundle":"240","currency":"NGN"}`)
+but not the actual set of bundles on sale, so the "Buy Covenant Points"
+picker on Membership offers a placeholder guess (`60`/`150`/`240`/`500`)
+pending the real list from the team. Membership pricing itself is
+likewise still unconfirmed (see §3) — v3 is a matches/members/checkout
+guide, not a pricing one.
+
 ## 1. What's wired up
 
 | Area | Files |
@@ -226,9 +270,12 @@ the `/api/public/...` REST endpoints, which the guide describes only as
 | `subscriptions`, `membership_invoices` | **Confirmed** (read-only for members) | No insert/update rule is listed for members on `subscriptions` — upgrading/cancelling still requires the backend | `lib/repositories/membership_repository.dart` |
 | `notifications`, `notification_preferences` | **Confirmed** | `profile_id` (not `user_id`), `read_at` (not a boolean), `description` (not `body`). Preference columns are fully listed in §13 but still rendered dynamically rather than hard-coded (see §4 below) | `lib/repositories/notifications_repository.dart` |
 | `love_stories` | **Confirmed** | No `love_story_submissions` staging table — members insert straight into `love_stories`; this app sets `status: 'pending'` on submission as the considerate reading of the moderation columns present, not because RLS enforces it | `lib/models/love_story.dart`, `lib/repositories/love_stories_repository.dart` |
-| Membership pricing | **Unconfirmed — no source exists** | There is **no `platform_settings` table and no documented pricing endpoint** in v2. `MembershipRepository.fetchPlans()` now shows hard-coded placeholder NGN prices, clearly flagged in its doc comment, pending a real pricing source from the team | `lib/repositories/membership_repository.dart` |
-| `/api/public/start-checkout`, `/api/public/start-spark-checkout` (removed), `/api/public/cancel-auto-renew` | **Unconfirmed endpoints** | The guide describes membership/Points checkout as "a server function" without a route. Sparks checkout no longer uses a guessed endpoint at all — it inserts into `spark_orders` directly (RLS-confirmed) instead; see the note above for what that insert doesn't cover (actual payment collection) | `lib/repositories/membership_repository.dart`, `lib/repositories/sparks_repository.dart` |
-| `spotlight_candidates()`, `spotlight_candidate_details()`, `spotlight_resolve_candidate()`, `touch_last_seen()`, `media_upload_usage()`/`media_tier_limits()` | **Unconfirmed** | Not in v2's function list; kept functional (Home/Browse would otherwise have nothing to show) but flagged — `featured_members` is the likely real replacement for spotlight if these turn out to be gone | `lib/repositories/spotlight_repository.dart`, `lib/repositories/media_repository.dart` |
+| `POST /api/public/mobile/checkout`, `GET /api/public/mobile/checkout-status` | **Confirmed (v3)** | Exact request/response shapes for membership, the 7-Day Gold Pass, and Points bundles, plus the poll-for-up-to-60s pattern. Replaces the old `/api/public/start-checkout` guess entirely | `lib/repositories/membership_repository.dart` |
+| `GET /api/public/mobile/matches`, `GET /api/public/mobile/members` | **Confirmed (v3)** | Replaces `spotlight_candidates()`/`spotlight_candidate_details()`/`spotlight_resolve_candidate()` entirely — those RPCs are removed from this codebase, not just flagged | `lib/repositories/spotlight_repository.dart` |
+| Membership pricing | **Still unconfirmed — no source exists** | There is **no `platform_settings` table and no documented pricing endpoint** in either the v2 or v3 guides (v3 covers matches/members/checkout, not pricing). `MembershipRepository.fetchPlans()` still shows hard-coded placeholder NGN prices, clearly flagged in its doc comment | `lib/repositories/membership_repository.dart` |
+| Covenant Points bundle identifiers | **Still unconfirmed** | v3 confirms the checkout request *shape* (`{"kind":"points","bundle":"240",...}`) but not which bundle values are actually on sale — the Membership screen's "Buy Covenant Points" picker offers a placeholder guess | `lib/screens/membership/membership_screen.dart` |
+| `/api/public/start-spark-checkout` (removed), `/api/public/cancel-auto-renew` | **Unconfirmed endpoint** | Sparks checkout no longer uses a guessed endpoint at all — it inserts into `spark_orders` directly (RLS-confirmed). `cancel-auto-renew` has no RPC and isn't covered by v3 either, so it's still a guessed path | `lib/repositories/sparks_repository.dart`, `lib/repositories/membership_repository.dart` |
+| `touch_last_seen()`, `media_upload_usage()`/`media_tier_limits()` | **Unconfirmed** | Not in v2's function list and not covered by v3 | `lib/repositories/profile_repository.dart`, `lib/repositories/media_repository.dart` |
 | `connect_usage()` return shape | **Unconfirmed** | Exact key names for "connects used today"/"daily limit" aren't given. `HomeDashboardScreen._extractInt` tries several likely keys and falls back to 0 | `lib/screens/home/home_dashboard_screen.dart` |
 | `EventSpeaker` (`community_events.speakers` inner shape) | **Unconfirmed** | `speakers` is confirmed `jsonb`, but every example row is `[]`, so its inner object shape is still a guess | `lib/models/community_event.dart` |
 | `spark_services.image_url` / `vendors.logo_url` | **Unconfirmed shape** | Named `_url` but live under a *private* storage bucket (`spark-images`) per §10 — could be a plain external URL or a storage path needing a signed link. `RemoteImage` tries both | `lib/widgets/remote_image.dart` |

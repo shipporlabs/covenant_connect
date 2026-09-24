@@ -14,10 +14,11 @@ import '../../widgets/app_button.dart';
 import '../../widgets/app_card.dart';
 import '../../widgets/member_avatar.dart';
 
-/// [memberId] is the *spotlight candidate key* passed from Browse (an
-/// opaque token from `spotlight_candidates()`), not a raw profile id —
-/// this screen resolves it to a profile via
-/// `spotlight_candidate_details` before loading the rest.
+/// [memberId] is a real `profiles.id` now — the v3 mobile API guide
+/// confirms both `GET /api/public/mobile/matches` and
+/// `.../mobile/members` return `id` directly, so there's no more opaque
+/// "spotlight candidate key" or resolve-before-viewing RPC step. This
+/// screen just loads the profile straight away.
 class MemberProfileScreen extends StatefulWidget {
   const MemberProfileScreen({super.key, required this.memberId});
 
@@ -46,17 +47,9 @@ class _MemberProfileScreenState extends State<MemberProfileScreen> {
   Future<void> _load() async {
     setState(() => _loading = true);
     try {
-      final candidate = await _spotlightRepository.candidateDetails(widget.memberId);
-      // Progressive reveal — tell the backend this candidate is being
-      // viewed in full.
-      unawaited(_spotlightRepository.resolveCandidate(widget.memberId));
-
-      final profileId = candidate.profileId;
-      if (profileId == null) throw StateError('Candidate has no linked profile id.');
-
-      final profile = await _profileRepository.profileDetails(profileId);
-      final gallery = await _mediaRepository.profileMediaFor(profileId);
-      unawaited(_spotlightRepository.recordProfileView(profileId));
+      final profile = await _profileRepository.profileDetails(widget.memberId);
+      final gallery = await _mediaRepository.profileMediaFor(widget.memberId);
+      unawaited(_spotlightRepository.recordProfileView(widget.memberId));
 
       if (mounted) {
         setState(() {

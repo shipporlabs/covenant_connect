@@ -12,10 +12,11 @@ class AppConfig {
 
   static const String supabaseAnonKey = 'sb_publishable_NwouIamMGwqOJsHPJUBhUA_TGZv3zCd';
 
-  /// Base host for the web-hosted `/api/public/...` endpoints (§4b, §6).
-  /// The integration guide doesn't state this host explicitly — it's
-  /// assumed to be the production web app. Confirm with the Covenant
-  /// Connect team and update this before wiring up checkout/billing calls.
+  /// Base host for the web-hosted `/api/public/...` endpoints. **Confirmed**
+  /// by the v3 mobile API guide's own "Base URL" line — no longer a guess.
+  /// (A preview host is also documented:
+  /// `https://project--b4a286c2-30fa-4898-b842-5a987236a8f6-dev.lovable.app`
+  /// — useful for testing against staging, not used by default here.)
   static const String publicApiBaseUrl = 'https://covenantconnect.app';
 
   /// Custom URL scheme this app registers for auth deep links (email

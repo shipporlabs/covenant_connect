@@ -14,8 +14,11 @@ Future<void> main() async {
   await Supabase.initialize(
     url: AppConfig.supabaseUrl,
     anonKey: AppConfig.supabaseAnonKey,
-    authOptions:
-        const FlutterAuthClientOptions(authFlowType: AuthFlowType.pkce),
+    // Keeps the session token in the platform keychain rather than plain
+    // SharedPreferences — see services/secure_local_storage.dart and §8
+    // of the integration guide.
+    localStorage: const SecureLocalStorage(),
+    authOptions: const FlutterAuthClientOptions(authFlowType: AuthFlowType.pkce),
   );
 
   runApp(const CovenantConnectApp());

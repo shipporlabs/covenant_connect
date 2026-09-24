@@ -1,23 +1,27 @@
 import 'package:supabase_flutter/supabase_flutter.dart';
+import '../models/checkout_status.dart';
 import '../models/membership_plan.dart';
 import '../services/public_api_client.dart';
 import 'profile_repository.dart';
 
-/// Membership and payments (v2 guide "Membership and payments" section).
-/// **There is no `platform_settings` table at all in the v2 table
-/// reference** — the earlier code's pricing source was invented. The
-/// confirmed real tables are `subscriptions` (the member's paid plan;
-/// members can only *read* their own row — no insert/update rule is
-/// listed for members, so upgrading/renewing/cancelling still has to go
-/// through the backend, same as before) and `membership_invoices`
-/// (receipts, also member-readable). Both are now read directly via
-/// Supabase instead of the guessed `/api/public/my-billing` and
-/// `/api/public/my-invoices` REST endpoints, since a confirmed table
-/// read beats an unconfirmed endpoint guess. Checkout itself
-/// (`startCheckout`/`startGoldPassCheckout`) and `cancelAutoRenew` still
-/// go through [PublicApiClient] — §8/§9 describe checkout and payment
-/// confirmation as backend-only actions, and there's no RPC for either
-/// in §4's common-writes table.
+/// Membership and payments. Checkout is now **fully confirmed** by the
+/// v3 mobile API guide ("Mobile API v3 (Matches, Members, Checkout)") —
+/// `POST /api/public/mobile/checkout` and
+/// `GET /api/public/mobile/checkout-status` are real, documented
+/// endpoints with exact request/response shapes, replacing this file's
+/// earlier `/api/public/start-checkout` guess (wrong path, wrong body,
+/// wrong response key). See `startCheckout`/`startPointsCheckout`/
+/// `checkoutStatus` below.
+///
+/// Everything else here is still from the v2 guide's "Membership and
+/// payments" section: **there is no `platform_settings` table at all**
+/// — pricing has no confirmed source (v3 doesn't cover it either, since
+/// it's a matches/members/checkout guide, not a pricing one), so
+/// `fetchPlans()` still shows a clearly-flagged placeholder. The
+/// confirmed real tables `subscriptions` and `membership_invoices` are
+/// read directly via Supabase (members can only *read* their own rows —
+/// no insert/update rule is listed for either, so upgrading/cancelling
+/// still goes through the backend).
 class MembershipRepository {
   MembershipRepository({PublicApiClient? apiClient, ProfileRepository? profileRepository})
       : _api = apiClient ?? PublicApiClient(),
@@ -76,24 +80,75 @@ class MembershipRepository {
     }).toList();
   }
 
-  /// Starts a Paystack checkout for a membership tier. Confirmed by §9:
-  /// checkout creates a `subscriptions` row as `pending`, and only the
-  /// verified webhook flips it to `active` — the app must never grant
-  /// access itself, just refetch billing state on return. The exact
-  /// endpoint path is still unconfirmed (§8 only describes this as "a
-  /// server function", not a specific route).
-  Future<String> startCheckout({required String tier}) async {
-    final result = await _api.post('/api/public/start-checkout', {'tier': tier});
-    final url = result['authorization_url'] as String?;
-    if (url == null) throw StateError('start-checkout did not return an authorization_url.');
+  /// Starts a Paystack checkout for a membership tier — **confirmed**
+  /// request/response shape (v3 guide):
+  /// `POST /api/public/mobile/checkout` with
+  /// `{"kind":"membership","tier":"silver","interval":"monthly","currency":"NGN","mode":"subscribe"}`,
+  /// returns `{"url":"https://checkout.paystack.com/…"}`. Open that URL
+  /// in an in-app browser/webview and close it when it reaches the
+  /// return URL; the verified webhook — not the webview result — is what
+  /// actually activates the tier, so this never grants access itself,
+  /// just returns the URL to open. A `400` comes back as
+  /// `{"error":"message to show the member"}` (e.g. "You have already
+  /// used your 7-day Gold pass."), surfaced as-is via
+  /// `PublicApiException.message`.
+  ///
+  /// [interval] is `'monthly'` or `'annual'` for a regular tier, or
+  /// `'week'` for the one-off 7-Day Gold Pass (`tier: 'gold'`) — see
+  /// [startGoldPassCheckout]. [mode] is `'subscribe'` unless the team
+  /// confirms another value is needed.
+  Future<String> startCheckout({
+    required String tier,
+    String interval = 'monthly',
+    String currency = 'NGN',
+    String mode = 'subscribe',
+    String? returnUrl,
+  }) async {
+    final result = await _api.post('/api/public/mobile/checkout', {
+      'kind': 'membership',
+      'tier': tier,
+      'interval': interval,
+      'currency': currency,
+      'mode': mode,
+      if (returnUrl != null) 'return_url': returnUrl,
+    });
+    final url = result['url'] as String?;
+    if (url == null) throw StateError('checkout did not return a url.');
     return url;
   }
 
-  Future<String> startGoldPassCheckout() async {
-    final result = await _api.post('/api/public/start-checkout', {'product': 'gold_pass_7day'});
-    final url = result['authorization_url'] as String?;
-    if (url == null) throw StateError('start-checkout did not return an authorization_url.');
+  /// The 7-day pass is confirmed as exactly `tier:"gold", interval:"week"`
+  /// — a one-off, no-renewal product, not a separate `kind`.
+  Future<String> startGoldPassCheckout({String currency = 'NGN', String? returnUrl}) =>
+      startCheckout(tier: 'gold', interval: 'week', currency: currency, returnUrl: returnUrl);
+
+  /// Starts a Paystack checkout for a Covenant Points bundle —
+  /// confirmed shape: `{"kind":"points","bundle":"240","currency":"NGN"}`,
+  /// same `{"url": "..."}` response and webhook-only crediting as
+  /// membership checkout. [bundle] is the bundle identifier the pricing
+  /// screen shows (e.g. `"240"` for a 240-point bundle) — the guide
+  /// doesn't enumerate the valid bundle values, so pass whatever the
+  /// Points UI is offering.
+  Future<String> startPointsCheckout({required String bundle, String currency = 'NGN', String? returnUrl}) async {
+    final result = await _api.post('/api/public/mobile/checkout', {
+      'kind': 'points',
+      'bundle': bundle,
+      'currency': currency,
+      if (returnUrl != null) 'return_url': returnUrl,
+    });
+    final url = result['url'] as String?;
+    if (url == null) throw StateError('checkout did not return a url.');
     return url;
+  }
+
+  /// Polls payment confirmation — confirmed shape:
+  /// `GET /api/public/mobile/checkout-status`. Call this every 3 seconds
+  /// for up to 60 seconds after the checkout webview closes;
+  /// `CheckoutStatus.isSettled` tells you when to stop and refresh the
+  /// rest of the app's state (profile, wallet).
+  Future<CheckoutStatus> checkoutStatus() async {
+    final result = await _api.get('/api/public/mobile/checkout-status');
+    return CheckoutStatus.fromMap(result);
   }
 
   /// My current subscription row(s), most recent first — confirmed
