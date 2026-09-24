@@ -241,8 +241,8 @@ class _SendSparkScreenState extends State<SendSparkScreen> {
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
                                   _PriceRow(label: spark.title, value: spark.priceLabel),
-                                  const Padding(
-                                    padding: EdgeInsets.symmetric(vertical: AppDimens.space2),
+                                  Padding(
+                                    padding: const EdgeInsets.symmetric(vertical: AppDimens.space2),
                                     child: Divider(color: AppColors.cardBorderDark, height: 1),
                                   ),
                                   _PriceRow(label: 'Total', value: spark.priceLabel, bold: true),

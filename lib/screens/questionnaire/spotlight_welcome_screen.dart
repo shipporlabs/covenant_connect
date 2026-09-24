@@ -34,11 +34,11 @@ class SpotlightWelcomeScreen extends StatelessWidget {
               const SizedBox(height: AppDimens.space2),
               ClipRRect(
                 borderRadius: BorderRadius.circular(4),
-                child: const LinearProgressIndicator(
+                child: LinearProgressIndicator(
                   value: 1,
                   minHeight: 4,
                   backgroundColor: AppColors.cardBorderDark,
-                  valueColor: AlwaysStoppedAnimation(AppColors.lime),
+                  valueColor: const AlwaysStoppedAnimation(AppColors.lime),
                 ),
               ),
               const Spacer(),
