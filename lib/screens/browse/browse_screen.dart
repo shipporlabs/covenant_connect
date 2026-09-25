@@ -1,4 +1,3 @@
-import 'package:covenant_connect/widgets/app_card.dart';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import '../../config/app_config.dart';

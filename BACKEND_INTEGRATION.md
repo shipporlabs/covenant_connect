@@ -105,6 +105,43 @@ pending the real list from the team. Membership pricing itself is
 likewise still unconfirmed (see §3) — v3 is a matches/members/checkout
 guide, not a pricing one.
 
+## 0c. September 2026, third pass — v3.1 guide adds the single-profile endpoint + an RPC param-name fix
+
+A revised copy of the v3 guide ("Mobile API v3 (Matches, Members,
+Checkout)", v3.1) added one new section, "Member profile (view one
+person)", plus a troubleshooting note that explains a real,
+previously-undiagnosed error class this app was almost certainly
+hitting:
+
+| Was | Now (confirmed by v3.1) |
+| --- | --- |
+| `ProfileRepository.profileDetails()` calling `rpc('profile_details', {'profile_id': id})`, and `MediaRepository.profileMediaFor()` calling `rpc('profile_media_for', {'profile_id': id})` | **Wrong param name** — the guide's troubleshooting note is explicit: "if you call the lookup directly, the argument name starts with an underscore" — `_profile_id`, not `profile_id` (and `_partner_id` for `phone_exchange_for`, not called anywhere in this app). The unprefixed name is exactly what produces `Could not find the function public.profile_details(profile_id)`. Both RPC calls are now fixed to pass `_profile_id`. |
+| `MemberProfileScreen._load()` calling `profileDetails()` + `profileMediaFor()` + a separate fire-and-forget `recordProfileView()` | `GET /api/public/mobile/profile?id=<profile uuid>` — one confirmed call returns `{ profile, media, shared_answers, is_me, connection, can_message, blocked, contact_unlocked, phone_unlocked, phone_exchange }` and **records the view automatically**, so the manual `recordProfileView()` call is gone (it would just double-record the view otherwise). New `ProfileRepository.fetchMobileProfile(id)` wraps this call; new `lib/models/member_profile_detail.dart` (`MemberProfileDetail`) models the response. |
+| No way to know whether a Pray & Connect request was already sent, or whether the two members are blocked, before tapping the button | `connection` (`none`/`pending`/`accepted`) and `blocked` now come back with the profile fetch. `MemberProfileScreen` disables "Pray & Connect" and relabels it ("Request sent" / "Connected") once `connection != 'none'`, and shows a small "can't connect right now" notice when `blocked` is true. |
+| A blocked/hidden/suspended profile had no defined client behavior | The guide states this endpoint returns a plain `404` for those. Since `PublicApiClient` otherwise treats any `404` as "route not built yet" (`PublicEndpointNotExposedException`), `fetchMobileProfile` catches that specifically and rethrows `ProfileUnavailableException`, which the screen shows as "This profile isn't available." instead of a generic load error. |
+
+The old `profileDetails()`/`profileMediaFor()` RPC calls are kept (with
+the param-name fix applied) for the lighter-weight lookups elsewhere
+that only need a bare profile row — `send_spark_screen.dart`,
+`chat_list_screen.dart`, `conversation_screen.dart` — since the v3.1
+guide's REST endpoint returns a larger, differently-shaped payload than
+those call sites need.
+
+Instagram/email (Silver+) and phone/WhatsApp (Gold+) visibility rules
+are unchanged from the v2 guide's §5 — the v3.1 guide just confirms the
+same ladder applies to this endpoint's `profile` field, plus the new
+detail that `shared_phone` only appears once both members agree to a
+phone exchange (`phone_exchange`, shape not pinned down further by the
+guide — passed through as a raw map).
+
+Files touched in this pass: `lib/repositories/profile_repository.dart`
+(`_profile_id` fix, new `fetchMobileProfile`, new
+`ProfileUnavailableException`), `lib/repositories/media_repository.dart`
+(`_profile_id` fix on `profileMediaFor`), `lib/models/member_profile_detail.dart`
+(new), `lib/screens/profile/member_profile_screen.dart` (rebuilt `_load()`
+around the new endpoint; connection-aware Pray & Connect button; blocked
+notice; unavailable-profile message).
+
 ## 1. What's wired up
 
 | Area | Files |

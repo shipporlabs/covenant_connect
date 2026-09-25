@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import '../../config/app_config.dart';
@@ -17,8 +16,17 @@ import '../../widgets/member_avatar.dart';
 /// [memberId] is a real `profiles.id` now — the v3 mobile API guide
 /// confirms both `GET /api/public/mobile/matches` and
 /// `.../mobile/members` return `id` directly, so there's no more opaque
-/// "spotlight candidate key" or resolve-before-viewing RPC step. This
-/// screen just loads the profile straight away.
+/// "spotlight candidate key" or resolve-before-viewing RPC step.
+///
+/// This screen loads the whole thing from the confirmed single-call
+/// `GET /api/public/mobile/profile?id=` endpoint (v3.1 mobile API guide,
+/// "Member profile (view one person)") via
+/// `ProfileRepository.fetchMobileProfile` — profile, gallery and
+/// connection/permission state in one round trip. That endpoint also
+/// **records the view automatically**, so the old separate
+/// `profileDetails()` + `profileMediaFor()` + `recordProfileView()` calls
+/// are gone; keeping the manual view-record call too would just double
+/// it up.
 class MemberProfileScreen extends StatefulWidget {
   const MemberProfileScreen({super.key, required this.memberId});
 
@@ -31,10 +39,13 @@ class MemberProfileScreen extends StatefulWidget {
 class _MemberProfileScreenState extends State<MemberProfileScreen> {
   final _spotlightRepository = SpotlightRepository();
   final _profileRepository = ProfileRepository();
-  final _mediaRepository = MediaRepository();
 
   Profile? _profile;
   List<GalleryPhoto> _gallery = [];
+  String _connection = 'none';
+  bool _canMessage = false;
+  bool _blocked = false;
+  bool _unavailable = false;
   bool _loading = true;
   bool _acting = false;
 
@@ -45,16 +56,26 @@ class _MemberProfileScreenState extends State<MemberProfileScreen> {
   }
 
   Future<void> _load() async {
-    setState(() => _loading = true);
+    setState(() {
+      _loading = true;
+      _unavailable = false;
+    });
     try {
-      final profile = await _profileRepository.profileDetails(widget.memberId);
-      final gallery = await _mediaRepository.profileMediaFor(widget.memberId);
-      unawaited(_spotlightRepository.recordProfileView(widget.memberId));
-
+      final detail = await _profileRepository.fetchMobileProfile(widget.memberId);
       if (mounted) {
         setState(() {
-          _profile = profile;
-          _gallery = gallery;
+          _profile = detail.profile;
+          _gallery = detail.media;
+          _connection = detail.connection;
+          _canMessage = detail.canMessage;
+          _blocked = detail.blocked;
+        });
+      }
+    } on ProfileUnavailableException {
+      if (mounted) {
+        setState(() {
+          _profile = null;
+          _unavailable = true;
         });
       }
     } catch (error) {
@@ -71,6 +92,7 @@ class _MemberProfileScreenState extends State<MemberProfileScreen> {
     try {
       await _spotlightRepository.sendConnectionRequest(profile.id);
       if (mounted) {
+        setState(() => _connection = 'pending');
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('Pray & Connect request sent.')),
         );
@@ -124,7 +146,13 @@ class _MemberProfileScreenState extends State<MemberProfileScreen> {
         body: SafeArea(
           child: Padding(
             padding: const EdgeInsets.all(AppDimens.pageMargin),
-            child: Text("Couldn't load this profile.", style: AppTextStyles.body()),
+            child: Text(
+              // Per the v3.1 guide, a 404 from the profile endpoint means
+              // blocked/hidden/suspended, not a load failure — say so
+              // distinctly rather than a generic error.
+              _unavailable ? "This profile isn't available." : "Couldn't load this profile.",
+              style: AppTextStyles.body(),
+            ),
           ),
         ),
       );
@@ -193,6 +221,22 @@ class _MemberProfileScreenState extends State<MemberProfileScreen> {
                           .map((t) => AppPill(label: t, active: t.toLowerCase().contains('verified')))
                           .toList(),
                     ),
+                    if (_blocked) ...[
+                      const SizedBox(height: AppDimens.space3),
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(AppDimens.space3),
+                        decoration: BoxDecoration(
+                          color: AppColors.cardFillDark,
+                          borderRadius: BorderRadius.circular(AppDimens.radiusCard),
+                          border: Border.all(color: AppColors.muted, width: AppDimens.borderWidth),
+                        ),
+                        child: Text(
+                          "You and this member can't connect right now.",
+                          style: AppTextStyles.secondary(),
+                        ),
+                      ),
+                    ],
                     const SizedBox(height: AppDimens.space4),
                     AppCard(
                       active: true,
@@ -227,8 +271,18 @@ class _MemberProfileScreenState extends State<MemberProfileScreen> {
                         Expanded(
                           flex: 2,
                           child: PrimaryButton(
-                            label: _acting ? 'Sending...' : 'Pray & Connect',
-                            onPressed: _acting ? null : _prayAndConnect,
+                            // `connection` from the v3.1 profile endpoint
+                            // tells us up front whether a request is
+                            // already pending or accepted, so the button
+                            // doesn't invite a duplicate one.
+                            label: _acting
+                                ? 'Sending...'
+                                : _connection == 'accepted'
+                                    ? 'Connected'
+                                    : _connection == 'pending'
+                                        ? 'Request sent'
+                                        : 'Pray & Connect',
+                            onPressed: _acting || _blocked || _connection != 'none' ? null : _prayAndConnect,
                           ),
                         ),
                         const SizedBox(width: AppDimens.space3),

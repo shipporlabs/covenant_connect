@@ -46,11 +46,18 @@ class MediaRepository {
 
   SupabaseClient get _client => Supabase.instance.client;
 
-  /// `profile_media_for(profile_id)` — tier-filtered gallery for another
+  /// `profile_media_for(_profile_id)` — tier-filtered gallery for another
   /// member. If they have gallery photos but no main picture, the
   /// backend already fills that in — don't replicate the logic (§5).
+  ///
+  /// **Param name fix (v3.1 mobile API guide):** the real function takes
+  /// `_profile_id` (leading underscore) — the unprefixed name is what
+  /// produced "Could not find the function public.profile_media_for
+  /// (profile_id)". Prefer `ProfileRepository.fetchMobileProfile` for the
+  /// member profile screen, which returns `media` directly; this stays
+  /// for any other caller that only needs the gallery.
   Future<List<GalleryPhoto>> profileMediaFor(String profileId) async {
-    final result = await _client.rpc('profile_media_for', params: {'profile_id': profileId});
+    final result = await _client.rpc('profile_media_for', params: {'_profile_id': profileId});
     final rows = (result as List).cast<Map<String, dynamic>>();
     return rows.map(GalleryPhoto.fromMap).toList()..sort((a, b) => a.sortOrder.compareTo(b.sortOrder));
   }

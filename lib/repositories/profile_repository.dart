@@ -1,11 +1,19 @@
 import 'package:supabase_flutter/supabase_flutter.dart';
+import '../models/member_profile_detail.dart';
 import '../models/profile.dart';
+import '../services/public_api_client.dart';
 
 /// Wraps the identity/profile surface from the v2 integration guide's
-/// §2 (identity map), §3 (common fetches) and §4 (common writes).
-/// Every read/write here goes through the sanctioned functions or the
-/// member's own row — never a raw cross-member query.
+/// §2 (identity map), §3 (common fetches) and §4 (common writes), plus
+/// the confirmed single-profile-view REST endpoint from the v3.1 mobile
+/// API guide (`fetchMobileProfile`). Every read/write here goes through
+/// the sanctioned functions/endpoints or the member's own row — never a
+/// raw cross-member query.
 class ProfileRepository {
+  ProfileRepository({PublicApiClient? apiClient}) : _api = apiClient ?? PublicApiClient();
+
+  final PublicApiClient _api;
+
   SupabaseClient get _client => Supabase.instance.client;
 
   /// `my_profile()` — the signed-in member's own full row. Confirmed in
@@ -17,15 +25,46 @@ class ProfileRepository {
     return Profile.fromMap(Map<String, dynamic>.from(map as Map));
   }
 
-  /// `profile_details(profile_id)` — another member's profile, already
+  /// `profile_details(_profile_id)` — another member's profile, already
   /// tier-filtered server-side (§5 "Visibility": email/Instagram from
   /// Silver, phone/WhatsApp from Gold, pastor fields never shown).
   /// Contact fields may come back null; that's the backend enforcing the
   /// tier ladder, not a bug.
+  ///
+  /// **Param name fix (v3.1 mobile API guide):** the real Postgres
+  /// function takes `_profile_id` (leading underscore), not `profile_id`
+  /// — calling it with the unprefixed name is exactly what produces
+  /// `Could not find the function public.profile_details(profile_id)`.
+  /// Prefer [fetchMobileProfile] for viewing another member's full
+  /// profile screen — it's the confirmed REST endpoint and also returns
+  /// connection/permission state this RPC doesn't. This RPC is kept for
+  /// the lighter-weight lookups elsewhere (chat list, conversation
+  /// header, spark recipients) that just need the profile row.
   Future<Profile> profileDetails(String profileId) async {
-    final result = await _client.rpc('profile_details', params: {'profile_id': profileId});
+    final result = await _client.rpc('profile_details', params: {'_profile_id': profileId});
     final map = result is List ? result.first : result;
     return Profile.fromMap(Map<String, dynamic>.from(map as Map));
+  }
+
+  /// `GET /api/public/mobile/profile?id=<profile uuid>` — the confirmed
+  /// single-member profile view (v3.1 mobile API guide, "Member profile
+  /// (view one person)"). Returns the profile, gallery, shared answers
+  /// and connection/permission state all in one call, and **records the
+  /// view automatically** server-side — so callers should *not* also
+  /// call `SpotlightRepository.recordProfileView`, which would just
+  /// double-record it.
+  ///
+  /// Blocked, hidden or suspended members come back as a plain `404`
+  /// from this endpoint, which [PublicApiClient] normally treats as "this
+  /// route isn't built yet" — that's the wrong story here, so it's
+  /// translated into [ProfileUnavailableException] instead.
+  Future<MemberProfileDetail> fetchMobileProfile(String profileId) async {
+    try {
+      final result = await _api.get('/api/public/mobile/profile', query: {'id': profileId});
+      return MemberProfileDetail.fromMap(result);
+    } on PublicEndpointNotExposedException {
+      throw ProfileUnavailableException();
+    }
   }
 
   /// Direct update to the member's own `profiles` row (§4: "Edit profile
@@ -62,4 +101,14 @@ class ProfileRepository {
     final allowance = (wallet['allowance_balance'] as num?)?.toInt() ?? 0;
     return purchased + allowance;
   }
+}
+
+/// Thrown by [ProfileRepository.fetchMobileProfile] when the endpoint
+/// returns `404` — per the v3.1 guide, that means the member is blocked,
+/// hidden or suspended, not that the route is missing. Catch this
+/// specifically to show "this profile isn't available" instead of a
+/// generic error.
+class ProfileUnavailableException implements Exception {
+  @override
+  String toString() => "This profile isn't available.";
 }
