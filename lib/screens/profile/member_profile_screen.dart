@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import '../../config/app_config.dart';
@@ -39,6 +40,7 @@ class MemberProfileScreen extends StatefulWidget {
 class _MemberProfileScreenState extends State<MemberProfileScreen> {
   final _spotlightRepository = SpotlightRepository();
   final _profileRepository = ProfileRepository();
+  final _mediaRepository = MediaRepository();
 
   Profile? _profile;
   List<GalleryPhoto> _gallery = [];
@@ -71,15 +73,47 @@ class _MemberProfileScreenState extends State<MemberProfileScreen> {
           _blocked = detail.blocked;
         });
       }
+      return;
     } on ProfileUnavailableException {
+      // A 404 here is genuinely ambiguous: the v3.1 guide says it means
+      // blocked/hidden/suspended, but the same status is indistinguishable
+      // from this brand-new endpoint simply not being live yet for a
+      // given profile. Rather than dead-ending on "isn't available" for
+      // every member that trips this, fall back to the older
+      // `profile_details`/`profile_media_for` RPC path below — if RLS
+      // also has nothing for this id (i.e. it really is blocked/hidden),
+      // that fails too and *then* we show the unavailable message.
+    } catch (error) {
+      if (mounted) {
+        BackendError.showSnackBar(context, error);
+        setState(() => _loading = false);
+      }
+      return;
+    }
+
+    try {
+      final profile = await _profileRepository.profileDetails(widget.memberId);
+      final gallery = await _mediaRepository.profileMediaFor(widget.memberId);
+      unawaited(_spotlightRepository.recordProfileView(widget.memberId));
+      if (mounted) {
+        setState(() {
+          _profile = profile;
+          _gallery = gallery;
+          // Not available from this fallback path — only the REST
+          // endpoint above returns connection/permission state.
+          _connection = 'none';
+          _canMessage = false;
+          _blocked = false;
+        });
+      }
+    } catch (_) {
+      // Genuinely unavailable either way now.
       if (mounted) {
         setState(() {
           _profile = null;
           _unavailable = true;
         });
       }
-    } catch (error) {
-      if (mounted) BackendError.showSnackBar(context, error);
     } finally {
       if (mounted) setState(() => _loading = false);
     }

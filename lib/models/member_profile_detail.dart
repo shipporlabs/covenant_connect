@@ -56,16 +56,32 @@ class MemberProfileDetail {
   bool get connectionPending => connection == 'pending';
   bool get connectionAccepted => connection == 'accepted';
 
+  /// Every nested field below is read defensively by *type*, not just
+  /// cast — a bare `as Map?`/`as List?` blew up with "type 'List
+  /// <dynamic>' is not a subtype of type 'Map<dynamic, dynamic>'" the
+  /// moment any of these came back as an empty `[]` instead of an empty
+  /// `{}` (a common Postgres/PostgREST default for an aggregate with no
+  /// rows — `shared_answers` and `phone_exchange` are the likeliest to
+  /// do this when a member has neither). Checking `is Map`/`is List`
+  /// first means an unexpected shape degrades to "empty/null" instead of
+  /// crashing the whole profile screen.
   factory MemberProfileDetail.fromMap(Map<String, dynamic> map) {
-    final profileMap = map['profile'] as Map?;
-    final mediaList = map['media'] as List?;
-    final sharedAnswers = map['shared_answers'] as Map?;
-    final phoneExchange = map['phone_exchange'] as Map?;
+    final profileRaw = map['profile'];
+    final profileMap = profileRaw is Map ? profileRaw : const {};
+
+    final mediaRaw = map['media'];
+    final mediaList = mediaRaw is List ? mediaRaw : const [];
+
+    final sharedAnswersRaw = map['shared_answers'];
+    final sharedAnswers = sharedAnswersRaw is Map ? sharedAnswersRaw : null;
+
+    final phoneExchangeRaw = map['phone_exchange'];
+    final phoneExchange = phoneExchangeRaw is Map ? phoneExchangeRaw : null;
 
     return MemberProfileDetail(
-      profile: Profile.fromMap(Map<String, dynamic>.from(profileMap ?? const {})),
-      media: (mediaList ?? const [])
-          .cast<Map>()
+      profile: Profile.fromMap(Map<String, dynamic>.from(profileMap)),
+      media: mediaList
+          .whereType<Map>()
           .map((m) => GalleryPhoto.fromMap(Map<String, dynamic>.from(m)))
           .toList()
         ..sort((a, b) => a.sortOrder.compareTo(b.sortOrder)),

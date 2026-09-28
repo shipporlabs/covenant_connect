@@ -19,6 +19,7 @@ Future<void> main() async {
     // of the integration guide.
     authOptions: const FlutterAuthClientOptions(
       authFlowType: AuthFlowType.pkce,
+      localStorage: SecureLocalStorage(),
     ),
   );
 

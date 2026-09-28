@@ -185,6 +185,43 @@ exposed as a picker in the sheet yet for the same reason — there's no
 design reference for its options to guess from. None of this needs a
 schema change to fix, just the real value list from the team.
 
+## 0e. September 2026, fifth pass — profile-screen crash and "no profile" fixes
+
+Two real bugs turned up after wiring the v3.1 profile endpoint in:
+
+1. **Crash:** `type 'List<dynamic>' is not a subtype of type
+   'Map<dynamic, dynamic>' in type cast`, thrown while opening a member
+   profile. `MemberProfileDetail.fromMap` was doing `map['shared_answers']
+   as Map?` / `map['phone_exchange'] as Map?` — a bare cast, which blows
+   up the instant either comes back as an empty `[]` instead of an empty
+   `{}` (a common PostgREST/Postgres default for an aggregate with no
+   rows, and neither field is guaranteed non-empty for most members).
+   Fixed by checking `is Map`/`is List` first and degrading to
+   empty/null on a mismatch instead of throwing — same treatment applied
+   to `profile` and `media` defensively, even though those two are less
+   likely to ever be a list.
+2. **"This profile isn't available" showing for members that shouldn't
+   be blocked:** the v3.1 guide states a `404` from
+   `/api/public/mobile/profile` means blocked/hidden/suspended, but that
+   status is indistinguishable, from the client alone, from "this brand
+   new endpoint isn't fully live for this profile yet." `MemberProfileScreen._load()`
+   now falls back to the older `profile_details`/`profile_media_for` RPC
+   pair (§0c) whenever the new endpoint 404s, and only shows the
+   unavailable message if that fallback *also* turns up nothing (i.e.
+   row-level security has nothing for that id either — a much stronger
+   signal that the member really is blocked/hidden). The fallback can't
+   supply `connection`/`can_message`/`blocked` state (only the REST
+   endpoint returns that), so those default to `none`/`false`/`false`
+   when it's used — the Pray & Connect button just won't know a request
+   is already pending in that case.
+
+If member profiles still don't load after this, the next thing to check
+against the backend team is whether `/api/public/mobile/profile` is
+actually deployed on `https://covenantconnect.app` (vs. only the preview
+host) and what its 404 response body actually looks like for a genuinely
+blocked profile, so the client can tell the two cases apart without
+guessing.
+
 ## 1. What's wired up
 
 | Area | Files |
