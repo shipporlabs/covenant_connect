@@ -87,7 +87,7 @@ class _SparkOrdersScreenState extends State<SparkOrdersScreen> {
                                         child: Column(
                                           crossAxisAlignment: CrossAxisAlignment.start,
                                           children: [
-                                            Text(order.sparkTitle ?? 'Untitled spark', style: AppTextStyles.bodyBold()),
+                                            Text(order.sparkTitle ?? 'Untitled Spark', style: AppTextStyles.bodyBold()),
                                             const SizedBox(height: 2),
                                             Text(order.status ?? 'Processing', style: AppTextStyles.secondary()),
                                           ],

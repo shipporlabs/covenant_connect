@@ -142,6 +142,49 @@ Files touched in this pass: `lib/repositories/profile_repository.dart`
 around the new endpoint; connection-aware Pray & Connect button; blocked
 notice; unavailable-profile message).
 
+## 0d. September 2026, fourth pass — Browse filter rework + design pass
+
+No new backend endpoint here — `GET /api/public/mobile/members` already
+accepted `gender`/`goal`/`denomination`/`location`/`timeline`/
+`faith_level`/`age_min`/`age_max`/`verified` (v3 guide), and
+`SpotlightRepository.fetchMembers` already had all of those as named
+params. The gap was entirely on the client: `BrowseScreen` only ever
+sent `search` and `verified` — every other confirmed filter param was
+plumbed through the repository but never surfaced in the UI.
+
+`lib/screens/browse/browse_screen.dart` was reworked to close that gap
+and match the design:
+
+- A scrollable quick-filter chip row — **All**, **Verified**, a popular
+  location preset ("Lagos"), a popular timeline preset ("Within a
+  year") — each a one-tap toggle that sets/clears exactly one
+  `fetchMembers(...)` param. These preset values aren't the only values
+  the fields accept; they're quick shortcuts to match the design.
+- A **Filters** chip opens a bottom sheet for anything not covered by
+  the quick chips: free-text location/denomination, and picker rows for
+  timeline, gender and faith level, plus an age range.
+- Any filter field the server reports in `ignored_filters` shows a lock
+  icon (on its quick chip and inside the sheet) and explains the
+  upgrade instead of silently sending a value the server will drop.
+  This is a real behavior change from before, where `ignoredFilters`
+  was only used for the denomination filter specifically.
+- The member card's name/location/tag block was tightened — the
+  footer's padding went from `space3` (16dp) all around to
+  `space2`/`space1` (10.7dp / 5.3dp), and the "Verified" tag no longer
+  reserves a full row when a member isn't verified — to match the
+  design's text sitting close to the photo instead of floating in a
+  tall footer.
+
+**Still unconfirmed:** the actual set of values `goal`, `timeline`,
+`gender`, `denomination` and `faith_level` accept — the v3/v3.1 guides
+confirm the query param names but not an enum for any of them, so the
+"Filters" sheet's option lists (`_timelineOptions`, `_genderOptions`,
+`_faithLevelOptions` in `browse_screen.dart`) are reasonable guesses at
+what the design implies, not confirmed values. `goal` itself isn't
+exposed as a picker in the sheet yet for the same reason — there's no
+design reference for its options to guess from. None of this needs a
+schema change to fix, just the real value list from the team.
+
 ## 1. What's wired up
 
 | Area | Files |
