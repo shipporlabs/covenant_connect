@@ -1,78 +1,111 @@
 import 'package:supabase_flutter/supabase_flutter.dart';
-import '../models/message.dart';
+import '../models/chat_message.dart';
+import '../models/conversation.dart';
+import '../services/public_api_client.dart';
 import '../utils/phone_number_filter.dart';
-import 'profile_repository.dart';
 
-/// Messaging (v2 guide §5 "Messaging", §13 "Messaging" tables). The
-/// database triggers blocking messages without an accepted Pray &
-/// Connect, and blocking phone numbers, are both server-side authorities
-/// — everything client-side here is a courtesy check, never the real
-/// gate.
-///
-/// `messages` keys directly on `sender_id`/`recipient_id` (both
-/// `profiles.id`) — there is no `connection_id`, correcting an earlier
-/// guess. A "thread" is simply every message between two profile ids.
+/// Messaging, rebuilt against the **confirmed** v3.2 mobile API guide
+/// ("Messages, message suggestions and Profile settings"), which exposes
+/// a proper REST surface for all of this instead of the raw
+/// `messages`/`message_reactions`/`message_reports` table access the
+/// previous version of this repository used. Every rule (Pray & Connect
+/// required, phone-number detection, blocks, suspensions) still runs on
+/// the server — this client only does a cheap phone-number pre-check so
+/// the member gets instant feedback before the round trip.
 class MessagingRepository {
-  MessagingRepository({ProfileRepository? profileRepository})
-      : _profileRepository = profileRepository ?? ProfileRepository();
+  MessagingRepository({PublicApiClient? apiClient}) : _api = apiClient ?? PublicApiClient();
 
-  final ProfileRepository _profileRepository;
+  final PublicApiClient _api;
 
   SupabaseClient get _client => Supabase.instance.client;
 
-  /// `can_send_message(profile_id)` — check before showing a compose box
-  /// at all, so the member never gets to type a message that's
-  /// guaranteed to be rejected. Confirmed in §5 "Messaging": "You may
-  /// only message someone you have an accepted Pray & Connect with...
-  /// `can_send_message('<their profile id>')` tells you in advance."
-  /// Staff bypass this rule entirely.
-  Future<bool> canSendMessage(String otherProfileId) async {
-    final result = await _client.rpc('can_send_message', params: {'profile_id': otherProfileId});
-    if (result is bool) return result;
-    return result.toString() == 'true';
+  /// `GET /conversations` — the Chats tab's thread list. Newest first,
+  /// blocked members already removed, each with the partner's profile,
+  /// last message preview, unread count and whether the pair can message
+  /// at all yet.
+  Future<ConversationsResult> fetchConversations() async {
+    final result = await _api.get('/api/public/mobile/conversations');
+    return ConversationsResult.fromMap(result);
   }
 
-  /// One conversation between me and [otherProfileId] — confirmed shape
-  /// in §3: an OR filter on both directions, ordered by `created_at`.
-  Future<List<Message>> fetchMessages(String otherProfileId) async {
-    final myProfileId = await _profileRepository.myProfile().then((p) => p.id);
-    final rows = await _client
-        .from('messages')
-        .select()
-        .or('and(sender_id.eq.$myProfileId,recipient_id.eq.$otherProfileId),'
-            'and(sender_id.eq.$otherProfileId,recipient_id.eq.$myProfileId)')
-        .order('created_at');
-    return (rows as List).cast<Map<String, dynamic>>().map(Message.fromMap).toList();
+  /// `GET /messages?with=&limit=&before=` — one thread, oldest to newest.
+  /// Pass the previous call's `nextBefore` to page in older history;
+  /// `null` means there's nothing older. Opening a thread this way also
+  /// marks incoming messages read server-side — there's no separate
+  /// `markRead` call to make anymore.
+  Future<MessagesPage> fetchMessages({required String withProfileId, int limit = 50, String? before}) async {
+    final query = {
+      'with': withProfileId,
+      'limit': limit.toString(),
+      if (before != null) 'before': before,
+    };
+    final result = await _api.get('/api/public/mobile/messages', query: query);
+    return MessagesPage.fromMap(result);
   }
 
-  /// Throws [PhoneNumberBlockedException] client-side before even hitting
-  /// the network if the text looks like a phone number, so the member
-  /// gets an immediate, friendly explanation. The insert itself is still
-  /// subject to the real server-side trigger regardless — per §5, that
-  /// trigger also catches digit words, homophones, and digits spread
-  /// across several messages within 60 minutes, none of which this
-  /// client-side check can fully replicate, so a server rejection here
-  /// is expected and should just be shown, not treated as a bug.
-  Future<void> sendMessage({required String recipientProfileId, required String body}) async {
+  /// `POST /messages` — `201 { "message": {…} }` on success. The
+  /// confirmed rejection shapes (`phone_detected`, `not_connected`,
+  /// `blocked`, `suspended`, `empty`) all come back as a `PublicApiException`
+  /// with the server's own `message` already set by [PublicApiClient] —
+  /// show that directly rather than re-deriving a message from the HTTP
+  /// code, since the guide's own wording is what the member should see.
+  Future<ChatMessage> sendMessage({
+    required String to,
+    required String body,
+    MessageAttachmentInput? attachment,
+  }) async {
     if (PhoneNumberFilter.containsLikelyPhoneNumber(body)) {
       throw PhoneNumberBlockedException();
     }
-    final myProfileId = await _profileRepository.myProfile().then((p) => p.id);
-    await _client.from('messages').insert({
-      'sender_id': myProfileId,
-      'recipient_id': recipientProfileId,
+    final result = await _api.post('/api/public/mobile/messages', {
+      'to': to,
       'body': body,
+      if (attachment != null) 'attachment': attachment.toMap(),
+    });
+    return ChatMessage.fromMap(Map<String, dynamic>.from(result['message'] as Map));
+  }
+
+  /// `POST /message-react` — sending the same emoji again removes it;
+  /// the response's `reaction` is `null` in that case, non-null
+  /// otherwise. One of `heart`, `prayer`, `laugh`, `celebrate`.
+  Future<String?> react(String messageId, String emoji) async {
+    final result = await _api.post('/api/public/mobile/message-react', {
+      'message_id': messageId,
+      'emoji': emoji,
+    });
+    return result['reaction'] as String?;
+  }
+
+  /// `POST /message-report` — one of `spam`, `harassment`,
+  /// `inappropriate`, `scam`, `other`.
+  Future<void> report(String messageId, {required String reason, String? note}) async {
+    await _api.post('/api/public/mobile/message-report', {
+      'message_id': messageId,
+      'reason': reason,
+      if (note != null) 'note': note,
     });
   }
 
-  /// Live updates for a single thread. Realtime `postgres_changes`
-  /// filters support one equality column, and this table has no single
-  /// "thread id" column to filter on — so this subscribes to inserts
-  /// addressed **to me** (`recipient_id = myProfileId`) and the caller
-  /// checks the sender matches the thread it cares about. Messages I
-  /// send myself are appended locally by the caller right after a
-  /// successful `sendMessage`, not picked up from this stream.
-  RealtimeChannel subscribeToIncoming(String myProfileId, void Function(Message message) onInsert) {
+  /// `GET /suggestions?with=<profileId>` — see [MessageSuggestions] for
+  /// how the guide says to present these (personal first, then
+  /// icebreakers, daily prompt in its own card; a tap only fills the
+  /// compose box, it never auto-sends).
+  Future<MessageSuggestions> fetchSuggestions(String withProfileId) async {
+    final result = await _api.get('/api/public/mobile/suggestions', query: {'with': withProfileId});
+    return MessageSuggestions.fromMap(result);
+  }
+
+  /// Live updates for a single thread. The v3.2 guide doesn't mention a
+  /// realtime channel at all — messaging is REST now — but the server
+  /// presumably still inserts into the same `messages` table the old
+  /// direct-access version of this app read from, so this subscription
+  /// is kept as a best-effort live-update layer on top of the REST
+  /// send/fetch path rather than removed outright. If incoming messages
+  /// stop appearing live, this is the first thing to suspect — the
+  /// server may have moved the data to a different table this filter no
+  /// longer sees, in which case polling `fetchMessages` on an interval
+  /// is the fallback.
+  RealtimeChannel subscribeToIncoming(String myProfileId, void Function(ChatMessage message) onInsert) {
     return _client
         .channel('messages:incoming:$myProfileId')
         .onPostgresChanges(
@@ -84,47 +117,34 @@ class MessagingRepository {
             column: 'recipient_id',
             value: myProfileId,
           ),
-          callback: (payload) => onInsert(Message.fromMap(payload.newRecord)),
+          callback: (payload) => onInsert(ChatMessage.fromRealtimeRow(payload.newRecord)),
         )
         .subscribe();
   }
+}
 
-  /// Marks a received message read (`read_at`) — access rule "Mark
-  /// received messages read (update)".
-  Future<void> markRead(String messageId) async {
-    await _client.from('messages').update({'read_at': DateTime.now().toUtc().toIso8601String()}).eq('id', messageId);
-  }
+/// `{ kind, storage_path, mime_type, size_bytes }` — upload the file to
+/// the `chat-attachments` bucket first (in a folder named with the
+/// sender's own profile id), then pass its path here.
+class MessageAttachmentInput {
+  MessageAttachmentInput({
+    required this.kind,
+    required this.storagePath,
+    required this.mimeType,
+    required this.sizeBytes,
+  });
 
-  /// One reaction per member per message; `message_reactions` keys on
-  /// `profile_id` (not a raw auth user id, corrected from an earlier
-  /// guess) and `emoji` is one of a fixed set: `heart`, `prayer`,
-  /// `laugh`, `celebrate` (§13) — not freeform text.
-  Future<void> react(String messageId, String emoji) async {
-    final myProfileId = await _profileRepository.myProfile().then((p) => p.id);
-    await _client.from('message_reactions').upsert({
-      'message_id': messageId,
-      'profile_id': myProfileId,
-      'emoji': emoji,
-    });
-  }
+  final String kind;
+  final String storagePath;
+  final String mimeType;
+  final int sizeBytes;
 
-  Future<void> removeReaction(String messageId) async {
-    final myProfileId = await _profileRepository.myProfile().then((p) => p.id);
-    await _client.from('message_reactions').delete().eq('message_id', messageId).eq('profile_id', myProfileId);
-  }
-
-  /// `message_reports.reporter_id` is a `profiles.id` (corrected from an
-  /// earlier auth-user-id guess), and `reason` is one of a fixed set:
-  /// `spam`, `harassment`, `inappropriate`, `scam`, `other` (§13).
-  Future<void> report(String messageId, {required String reason, String? note}) async {
-    final myProfileId = await _profileRepository.myProfile().then((p) => p.id);
-    await _client.from('message_reports').insert({
-      'message_id': messageId,
-      'reporter_id': myProfileId,
-      'reason': reason,
-      if (note != null) 'note': note,
-    });
-  }
+  Map<String, dynamic> toMap() => {
+        'kind': kind,
+        'storage_path': storagePath,
+        'mime_type': mimeType,
+        'size_bytes': sizeBytes,
+      };
 }
 
 class PhoneNumberBlockedException implements Exception {

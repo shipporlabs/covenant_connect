@@ -55,45 +55,69 @@ class _SparkOrdersScreenState extends State<SparkOrdersScreen> {
               const SizedBox(height: AppDimens.space3),
               Row(
                 children: [
-                  IconButton(onPressed: () => context.pop(), icon: const Icon(Icons.chevron_left, color: AppColors.cream)),
-                  Expanded(child: Text('Your orders', style: AppTextStyles.heading(), textAlign: TextAlign.center)),
+                  IconButton(
+                      onPressed: () => context.pop(),
+                      icon: const Icon(Icons.chevron_left,
+                          color: AppColors.cream)),
+                  Expanded(
+                      child: Text('Your orders',
+                          style: AppTextStyles.heading(),
+                          textAlign: TextAlign.center)),
                   const SizedBox(width: 44),
                 ],
               ),
               const SizedBox(height: AppDimens.space4),
               Expanded(
                 child: _loading
-                    ? const Center(child: CircularProgressIndicator(color: AppColors.lime))
+                    ? const Center(
+                        child: CircularProgressIndicator(color: AppColors.lime))
                     : _orders.isEmpty
-                        ? Center(child: Text('No orders yet.', style: AppTextStyles.secondary()))
+                        ? Center(
+                            child: Text('No orders yet.',
+                                style: AppTextStyles.secondary()))
                         : RefreshIndicator(
                             onRefresh: _load,
                             color: AppColors.lime,
                             child: ListView.separated(
                               itemCount: _orders.length,
-                              separatorBuilder: (_, __) => const SizedBox(height: AppDimens.space3),
+                              separatorBuilder: (_, __) =>
+                                  const SizedBox(height: AppDimens.space3),
                               itemBuilder: (context, i) {
                                 final order = _orders[i];
                                 return Container(
-                                  padding: const EdgeInsets.all(AppDimens.space3),
+                                  padding:
+                                      const EdgeInsets.all(AppDimens.space3),
                                   decoration: BoxDecoration(
                                     color: AppColors.cardFillDark,
-                                    borderRadius: BorderRadius.circular(AppDimens.radiusCard),
-                                    border: Border.all(color: AppColors.cardBorderDark, width: AppDimens.borderWidth),
+                                    borderRadius: BorderRadius.circular(
+                                        AppDimens.radiusCard),
+                                    border: Border.all(
+                                        color: AppColors.cardBorderDark,
+                                        width: AppDimens.borderWidth),
                                   ),
                                   child: Row(
                                     children: [
                                       Expanded(
                                         child: Column(
-                                          crossAxisAlignment: CrossAxisAlignment.start,
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
                                           children: [
-                                            Text(order.sparkTitle ?? 'Untitled spark', style: AppTextStyles.bodyBold()),
+                                            Text(
+                                                order.sparkTitle ??
+                                                    'Spark order',
+                                                style:
+                                                    AppTextStyles.bodyBold()),
                                             const SizedBox(height: 2),
-                                            Text(order.status ?? 'Processing', style: AppTextStyles.secondary()),
+                                            Text(order.status ?? 'Processing',
+                                                style:
+                                                    AppTextStyles.secondary()),
                                           ],
                                         ),
                                       ),
-                                      if (order.amountMinor != null) Text(order.amountLabel, style: AppTextStyles.label(color: AppColors.lime)),
+                                      if (order.amountMinor != null)
+                                        Text(order.amountLabel,
+                                            style: AppTextStyles.label(
+                                                color: AppColors.lime)),
                                     ],
                                   ),
                                 );

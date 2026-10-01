@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../config/app_config.dart';
-import '../../models/message.dart';
+import '../../models/chat_message.dart';
 import '../../models/profile.dart';
 import '../../repositories/messaging_repository.dart';
 import '../../repositories/profile_repository.dart';
@@ -17,11 +17,14 @@ import '../../widgets/member_avatar.dart';
 /// behind a 3px (1dp) lime rule, own messages are right-aligned with no
 /// rule at all.
 ///
-/// [otherProfileId] is the other member's `profiles.id` — the v2 guide
-/// confirms `messages` has no `connection_id`/thread id at all, so a
-/// "conversation" is identified purely by the two members' profile ids
-/// (see MessagingRepository.fetchMessages). This replaces the earlier
-/// `conversationId` that pointed at a `connection_requests.id`.
+/// Rebuilt against the **confirmed** v3.2 mobile API guide's REST
+/// endpoints (`GET/POST /messages`, `GET /suggestions`) instead of direct
+/// `messages` table access — see `MessagingRepository`. `can_message` and
+/// whether the thread needs an icebreaker nudge both come from the
+/// server now, rather than a separate `can_send_message` RPC call.
+///
+/// [otherProfileId] is still the other member's `profiles.id` — the REST
+/// endpoint is keyed the same way (`?with=<profileId>`).
 class ConversationScreen extends StatefulWidget {
   const ConversationScreen({super.key, required this.otherProfileId});
 
@@ -38,9 +41,11 @@ class _ConversationScreenState extends State<ConversationScreen> {
   final _scrollController = ScrollController();
 
   RealtimeChannel? _channel;
-  List<Message> _messages = [];
+  List<ChatMessage> _messages = [];
   Profile? _otherProfile;
   String? _myProfileId;
+  bool _canMessage = true;
+  MessageSuggestions? _suggestions;
   bool _loading = true;
   bool _sending = false;
 
@@ -50,6 +55,13 @@ class _ConversationScreenState extends State<ConversationScreen> {
     _load();
   }
 
+  /// Per the guide's own usage note: show suggestion chips "when a
+  /// thread is empty or has been quiet for 24 hours or more."
+  bool get _shouldShowSuggestions {
+    if (_messages.isEmpty) return true;
+    return DateTime.now().difference(_messages.last.createdAt) >= const Duration(hours: 24);
+  }
+
   Future<void> _load() async {
     setState(() => _loading = true);
     try {
@@ -57,18 +69,10 @@ class _ConversationScreenState extends State<ConversationScreen> {
       final otherProfileId = widget.otherProfileId;
 
       final otherProfile = await _profileRepository.profileDetails(otherProfileId);
-      final canSend = await _messagingRepository.canSendMessage(otherProfileId);
-      if (!canSend && mounted) {
-        BackendError.showSnackBar(context, StateError("This chat isn't open yet."));
-      }
+      final page = await _messagingRepository.fetchMessages(withProfileId: otherProfileId);
 
-      final messages = await _messagingRepository.fetchMessages(otherProfileId);
-
-      // Realtime only carries messages addressed to me (see
-      // MessagingRepository.subscribeToIncoming's doc comment) — filter
-      // to this specific thread's sender.
       _channel = _messagingRepository.subscribeToIncoming(myProfileId, (message) {
-        if (!mounted || message.senderId != otherProfileId) return;
+        if (!mounted) return;
         setState(() => _messages = [..._messages, message]);
       });
 
@@ -76,8 +80,13 @@ class _ConversationScreenState extends State<ConversationScreen> {
         setState(() {
           _myProfileId = myProfileId;
           _otherProfile = otherProfile;
-          _messages = messages;
+          _messages = page.messages;
+          _canMessage = page.canMessage;
         });
+      }
+
+      if (_shouldShowSuggestions) {
+        _loadSuggestions();
       }
     } catch (error) {
       if (mounted) BackendError.showSnackBar(context, error);
@@ -86,37 +95,51 @@ class _ConversationScreenState extends State<ConversationScreen> {
     }
   }
 
+  Future<void> _loadSuggestions() async {
+    try {
+      final suggestions = await _messagingRepository.fetchSuggestions(widget.otherProfileId);
+      if (mounted) setState(() => _suggestions = suggestions);
+    } catch (_) {
+      // Suggestions are a nice-to-have — never block the thread on them.
+    }
+  }
+
   Future<void> _send() async {
     final text = _composeController.text.trim();
-    final myProfileId = _myProfileId;
-    if (text.isEmpty || _sending || myProfileId == null) return;
+    if (text.isEmpty || _sending) return;
     setState(() => _sending = true);
     try {
-      await _messagingRepository.sendMessage(recipientProfileId: widget.otherProfileId, body: text);
+      final sent = await _messagingRepository.sendMessage(to: widget.otherProfileId, body: text);
       _composeController.clear();
-      // Realtime only delivers messages addressed to me (see
-      // MessagingRepository.subscribeToIncoming), so my own sent message
-      // is appended locally rather than waited on.
       if (mounted) {
-        setState(() => _messages = [
-              ..._messages,
-              Message(
-                id: 'local-${DateTime.now().microsecondsSinceEpoch}',
-                senderId: myProfileId,
-                recipientId: widget.otherProfileId,
-                body: text,
-                createdAt: DateTime.now(),
-              ),
-            ]);
+        setState(() {
+          _messages = [..._messages, sent];
+          _suggestions = null;
+        });
       }
     } catch (error) {
-      // Covers both the client-side PhoneNumberBlockedException and any
-      // server-side rejection (quota, trigger, RLS) — either way, the
-      // guide's rule is to show the error, not guess a nicer one.
+      // Covers the client-side PhoneNumberBlockedException and every
+      // confirmed server rejection (phone_detected, not_connected,
+      // blocked, suspended, empty) — the guide's own `message` is what
+      // PublicApiException.toString() returns, so just show it.
       if (mounted) BackendError.showSnackBar(context, error);
     } finally {
       if (mounted) setState(() => _sending = false);
     }
+  }
+
+  Future<void> _react(ChatMessage message, String emoji) async {
+    try {
+      await _messagingRepository.react(message.id, emoji);
+      await _load();
+    } catch (error) {
+      if (mounted) BackendError.showSnackBar(context, error);
+    }
+  }
+
+  void _applySuggestion(String text) {
+    _composeController.text = text;
+    _composeController.selection = TextSelection.collapsed(offset: text.length);
   }
 
   @override
@@ -167,9 +190,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
                       children: [
                         Text(profile?.name ?? 'Member', style: AppTextStyles.bodyBold()),
                         Text(
-                          profile?.lastActive != null
-                              ? 'Active ${_relativeTime(profile!.lastActive!)}'
-                              : '',
+                          profile?.lastActive != null ? 'Active ${_relativeTime(profile!.lastActive!)}' : '',
                           style: AppTextStyles.secondary(),
                         ),
                       ],
@@ -177,7 +198,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
                   ),
                   if (profile != null)
                     TextButton(
-                      onPressed: () {},
+                      onPressed: () => context.push('/matches/member/${profile.id}'),
                       child: Text('View profile', style: AppTextStyles.bodyBold(color: AppColors.lime)),
                     ),
                 ],
@@ -202,9 +223,21 @@ class _ConversationScreenState extends State<ConversationScreen> {
                       itemBuilder: (context, i) => _MessageBubble(
                         message: _messages[i],
                         senderName: profile?.name ?? 'Member',
-                        isMine: _messages[i].senderId == _myProfileId,
+                        onReact: (emoji) => _react(_messages[i], emoji),
                       ),
                     ),
+            ),
+            if (!_canMessage)
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: AppDimens.pageMargin, vertical: AppDimens.space2),
+                child: Text(
+                  "You can't message here yet — Pray & Connect has to be accepted first.",
+                  style: AppTextStyles.secondary(),
+                ),
+              ),
+            if (_canMessage && _suggestions != null && !_suggestions!.isEmpty) _SuggestionsBar(
+              suggestions: _suggestions!,
+              onTap: _applySuggestion,
             ),
             Padding(
               padding: const EdgeInsets.fromLTRB(AppDimens.pageMargin, 0, AppDimens.pageMargin, AppDimens.space3),
@@ -223,9 +256,10 @@ class _ConversationScreenState extends State<ConversationScreen> {
                         Expanded(
                           child: TextField(
                             controller: _composeController,
+                            enabled: _canMessage,
                             style: AppTextStyles.body(),
                             decoration: InputDecoration(
-                              hintText: 'Write a message...',
+                              hintText: _canMessage ? 'Write a message...' : 'Chat opens after Pray & Connect',
                               hintStyle: AppTextStyles.secondary(),
                               border: InputBorder.none,
                               isDense: true,
@@ -234,13 +268,13 @@ class _ConversationScreenState extends State<ConversationScreen> {
                           ),
                         ),
                         GestureDetector(
-                          onTap: _sending ? null : _send,
+                          onTap: (_sending || !_canMessage) ? null : _send,
                           child: Container(
                             width: 36,
                             height: 36,
                             decoration: BoxDecoration(
                               shape: BoxShape.circle,
-                              color: _sending ? AppColors.lime.withOpacity(0.4) : AppColors.lime,
+                              color: (_sending || !_canMessage) ? AppColors.lime.withOpacity(0.4) : AppColors.lime,
                             ),
                             child: const Icon(Icons.send, size: 16, color: AppColors.ink),
                           ),
@@ -268,51 +302,192 @@ class _ConversationScreenState extends State<ConversationScreen> {
   }
 }
 
-class _MessageBubble extends StatelessWidget {
-  const _MessageBubble({required this.message, required this.senderName, required this.isMine});
+/// `personal` first, then `icebreakers`, with `daily_prompt` in its own
+/// small card at the top — exactly the order the guide's "How to use it
+/// in the app" section asks for. A tap only fills the compose box.
+class _SuggestionsBar extends StatelessWidget {
+  const _SuggestionsBar({required this.suggestions, required this.onTap});
 
-  final Message message;
+  final MessageSuggestions suggestions;
+  final ValueChanged<String> onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final chips = [...suggestions.personal, ...suggestions.icebreakers];
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(AppDimens.pageMargin, 0, AppDimens.pageMargin, AppDimens.space2),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (suggestions.dailyPrompt != null) ...[
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(AppDimens.space3),
+              decoration: BoxDecoration(
+                color: AppColors.cardFillActive,
+                borderRadius: BorderRadius.circular(AppDimens.radiusCard),
+                border: Border.all(color: AppColors.lime.withOpacity(0.4), width: AppDimens.borderWidth),
+              ),
+              child: Row(
+                children: [
+                  const Icon(Icons.wb_sunny_outlined, size: 14, color: AppColors.lime),
+                  const SizedBox(width: AppDimens.space2),
+                  Expanded(child: Text(suggestions.dailyPrompt!, style: AppTextStyles.secondary())),
+                ],
+              ),
+            ),
+            const SizedBox(height: AppDimens.space2),
+          ],
+          if (chips.isNotEmpty)
+            SizedBox(
+              height: 34,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                itemCount: chips.length,
+                separatorBuilder: (_, __) => const SizedBox(width: AppDimens.space2),
+                itemBuilder: (context, i) => GestureDetector(
+                  onTap: () => onTap(chips[i]),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: AppDimens.space3),
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      color: AppColors.cardFillDark,
+                      borderRadius: BorderRadius.circular(AppDimens.radiusPill),
+                      border: Border.all(color: AppColors.cardBorderDark, width: AppDimens.borderWidth),
+                    ),
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 220),
+                      child: Text(
+                        chips[i],
+                        style: AppTextStyles.secondary(),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _MessageBubble extends StatelessWidget {
+  const _MessageBubble({required this.message, required this.senderName, required this.onReact});
+
+  final ChatMessage message;
   final String senderName;
-  final bool isMine;
+  final ValueChanged<String> onReact;
+
+  static const _emojiByReaction = {'heart': '❤️', 'prayer': '🙏', 'laugh': '😂', 'celebrate': '🎉'};
 
   @override
   Widget build(BuildContext context) {
     final time = TimeOfDay.fromDateTime(message.createdAt.toLocal()).format(context);
+    final isMine = message.fromMe;
 
-    if (isMine) {
-      return Padding(
-        padding: const EdgeInsets.only(bottom: AppDimens.space6),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.end,
-          children: [
-            Align(
-              alignment: Alignment.centerRight,
-              child: Text(message.body, textAlign: TextAlign.right, style: AppTextStyles.body()),
-            ),
-            const SizedBox(height: 4),
-            Text(time, style: AppTextStyles.secondary(color: AppColors.lime)),
-          ],
+    final reactionRow = message.reactions.isEmpty
+        ? null
+        : Wrap(
+            spacing: 4,
+            children: message.reactions
+                .map((r) => Text(_emojiByReaction[r.emoji] ?? r.emoji, style: const TextStyle(fontSize: 12)))
+                .toList(),
+          );
+
+    final attachments = message.attachments.isEmpty
+        ? null
+        : Column(
+            crossAxisAlignment: isMine ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+            children: message.attachments
+                .map((a) => Padding(
+                      padding: const EdgeInsets.only(bottom: AppDimens.space1),
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(AppDimens.radiusCard),
+                        child: a.isPhoto
+                            ? Image.network(a.url, width: 160, height: 160, fit: BoxFit.cover)
+                            : Container(
+                                width: 160,
+                                height: 90,
+                                color: AppColors.cardFillDark,
+                                alignment: Alignment.center,
+                                child: const Icon(Icons.play_circle_outline, color: AppColors.lime),
+                              ),
+                      ),
+                    ))
+                .toList(),
+          );
+
+    void showReactionPicker() {
+      showModalBottomSheet<void>(
+        context: context,
+        backgroundColor: AppColors.ink,
+        builder: (context) => SafeArea(
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+            children: _emojiByReaction.entries
+                .map((e) => GestureDetector(
+                      onTap: () {
+                        context.pop();
+                        onReact(e.key);
+                      },
+                      child: Padding(
+                        padding: const EdgeInsets.all(AppDimens.space4),
+                        child: Text(e.value, style: const TextStyle(fontSize: 28)),
+                      ),
+                    ))
+                .toList(),
+          ),
         ),
       );
     }
 
-    return Padding(
-      padding: const EdgeInsets.only(bottom: AppDimens.space6),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(senderName, style: AppTextStyles.bodyBold()),
-          const SizedBox(height: AppDimens.space1),
-          Container(
-            padding: const EdgeInsets.only(left: AppDimens.space3),
-            decoration: const BoxDecoration(
-              border: Border(left: BorderSide(color: AppColors.lime, width: AppDimens.chatRuleWidth)),
-            ),
-            child: Text(message.body, style: AppTextStyles.body()),
+    if (isMine) {
+      return GestureDetector(
+        onLongPress: showReactionPicker,
+        child: Padding(
+          padding: const EdgeInsets.only(bottom: AppDimens.space6),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              if (attachments != null) attachments,
+              Align(
+                alignment: Alignment.centerRight,
+                child: Text(message.body, textAlign: TextAlign.right, style: AppTextStyles.body()),
+              ),
+              const SizedBox(height: 4),
+              if (reactionRow != null) ...[reactionRow, const SizedBox(height: 4)],
+              Text(time, style: AppTextStyles.secondary(color: AppColors.lime)),
+            ],
           ),
-          const SizedBox(height: 4),
-          Text(time, style: AppTextStyles.secondary()),
-        ],
+        ),
+      );
+    }
+
+    return GestureDetector(
+      onLongPress: showReactionPicker,
+      child: Padding(
+        padding: const EdgeInsets.only(bottom: AppDimens.space6),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(senderName, style: AppTextStyles.bodyBold()),
+            const SizedBox(height: AppDimens.space1),
+            if (attachments != null) attachments,
+            Container(
+              padding: const EdgeInsets.only(left: AppDimens.space3),
+              decoration: const BoxDecoration(
+                border: Border(left: BorderSide(color: AppColors.lime, width: AppDimens.chatRuleWidth)),
+              ),
+              child: Text(message.body, style: AppTextStyles.body()),
+            ),
+            const SizedBox(height: 4),
+            if (reactionRow != null) ...[reactionRow, const SizedBox(height: 4)],
+            Text(time, style: AppTextStyles.secondary()),
+          ],
+        ),
       ),
     );
   }

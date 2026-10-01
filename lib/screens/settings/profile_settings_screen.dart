@@ -1,18 +1,15 @@
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import '../../models/profile.dart';
-import '../../repositories/auth_repository.dart';
 import '../../repositories/notifications_repository.dart';
 import '../../repositories/profile_repository.dart';
+import '../../repositories/settings_repository.dart';
 import '../../services/backend_error.dart';
 import '../../theme/app_colors.dart';
 import '../../theme/app_dimens.dart';
 import '../../theme/app_text_styles.dart';
 
-/// Matches "19-profile-settings" / "13-profile-settings.svg", now that
-/// those were actually readable (the earlier build of this screen never
-/// saw them and was built from the visual language of the rest of the
-/// app instead).
+/// Matches "19-profile-settings" / "13-profile-settings.svg".
 ///
 /// Notification toggles are still rendered dynamically from whatever
 /// boolean columns `notification_preferences` actually returns, rather
@@ -20,10 +17,17 @@ import '../../theme/app_text_styles.dart';
 /// ("per-event email/in-app switches plus the master `email_enabled`
 /// switch") without giving exact column names (§2).
 ///
-/// "Profile completeness" has no backend field in the guide — it's
-/// computed client-side here as a rough fraction of filled-in Profile
-/// fields, purely for display. Swap in a real `profile_completeness`
-/// value from the backend if one ever ships.
+/// **Rewired against the confirmed v3.2 mobile API guide's
+/// `GET /settings/home`** for "Profile completeness" — this used to be
+/// estimated client-side as a rough fraction of filled-in `Profile`
+/// fields because no backend field existed. It falls back to that old
+/// client-side estimate only if the home section fetch fails, so the
+/// screen still renders something useful offline. "Blocked members" and
+/// "Receipts and Invoices" now push to real screens backed by
+/// `settings/blocked` and `settings/billing` instead of showing an
+/// explanatory stub dialog, and "Delete my account" now goes through
+/// `settings/delete-account` rather than the separate
+/// `account_deletion_requests` table insert the v2 guide described.
 class ProfileSettingsScreen extends StatefulWidget {
   const ProfileSettingsScreen({super.key});
 
@@ -32,12 +36,19 @@ class ProfileSettingsScreen extends StatefulWidget {
 }
 
 class _ProfileSettingsScreenState extends State<ProfileSettingsScreen> {
-  final _authRepository = AuthRepository();
+  final _settingsRepository = SettingsRepository();
   final _profileRepository = ProfileRepository();
   final _notificationsRepository = NotificationsRepository();
 
   Profile? _profile;
   Map<String, dynamic> _preferences = {};
+
+  /// From `GET /settings/home`'s `completion {percent, missing}` — `null`
+  /// means that fetch failed and [_profileCompleteness]'s client-side
+  /// estimate is being shown instead.
+  int? _completionPercent;
+  List<String> _completionMissing = const [];
+
   bool _loading = true;
   bool _deleting = false;
 
@@ -62,6 +73,21 @@ class _ProfileSettingsScreenState extends State<ProfileSettingsScreen> {
       if (mounted) BackendError.showSnackBar(context, error);
     } finally {
       if (mounted) setState(() => _loading = false);
+    }
+
+    try {
+      final home = await _settingsRepository.fetchHome();
+      final completion = home['completion'];
+      if (mounted && completion is Map) {
+        setState(() {
+          _completionPercent = completion['percent'] as int?;
+          _completionMissing = (completion['missing'] as List?)?.map((e) => e.toString()).toList() ?? const [];
+        });
+      }
+    } catch (_) {
+      // `settings/home` is a nice-to-have accuracy improvement over the
+      // client-side estimate below — never block the rest of the screen
+      // on it.
     }
   }
 
@@ -164,7 +190,7 @@ class _ProfileSettingsScreenState extends State<ProfileSettingsScreen> {
 
     setState(() => _deleting = true);
     try {
-      await _authRepository.requestAccountDeletion();
+      await _settingsRepository.requestAccountDeletion();
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('Deletion request submitted.')),
@@ -180,7 +206,10 @@ class _ProfileSettingsScreenState extends State<ProfileSettingsScreen> {
   /// Columns that describe the row rather than being a toggle switch.
   static const _nonToggleColumns = {'id', 'user_id', 'email_address', 'created_at', 'updated_at'};
 
+  /// `GET /settings/home`'s `completion.percent` when that fetch
+  /// succeeded, else the client-side estimate below.
   double get _profileCompleteness {
+    if (_completionPercent != null) return _completionPercent!.clamp(0, 100) / 100;
     final profile = _profile;
     if (profile == null) return 0;
     final fields = <Object?>[
@@ -207,7 +236,7 @@ class _ProfileSettingsScreenState extends State<ProfileSettingsScreen> {
         .where((e) => !_nonToggleColumns.contains(e.key) && e.value is bool)
         .toList();
     final profile = _profile;
-    final completenessPct = (_profileCompleteness * 100).round();
+    final completenessPct = _completionPercent ?? (_profileCompleteness * 100).round();
 
     return Scaffold(
       backgroundColor: AppColors.inkDeep,
@@ -274,16 +303,17 @@ class _ProfileSettingsScreenState extends State<ProfileSettingsScreen> {
                         valueColor: const AlwaysStoppedAnimation(AppColors.lime),
                       ),
                     ),
+                    if (_completionMissing.isNotEmpty) ...[
+                      const SizedBox(height: AppDimens.space1),
+                      Text('Still missing: ${_completionMissing.join(', ')}', style: AppTextStyles.secondary()),
+                    ],
                     const SizedBox(height: AppDimens.space6),
                     Text('ACCOUNT', style: AppTextStyles.label(color: AppColors.muted)),
                     const SizedBox(height: AppDimens.space3),
                     _NavRow(label: 'Plan & billing', onTap: () => context.push('/profile/membership')),
                     _NavRow(
                       label: 'Receipts and Invoices',
-                      onTap: () => _infoDialog(
-                        'Receipts and invoices',
-                        'Your invoice history will be listed here once you have a billing history.',
-                      ),
+                      onTap: () => context.push('/profile/settings/receipts'),
                     ),
                     const SizedBox(height: AppDimens.space6),
                     Text('MATCHING', style: AppTextStyles.label(color: AppColors.muted)),
@@ -330,10 +360,7 @@ class _ProfileSettingsScreenState extends State<ProfileSettingsScreen> {
                     ),
                     _NavRow(
                       label: 'Blocked members',
-                      onTap: () => _infoDialog(
-                        'Blocked members',
-                        'A "report" action exists per conversation, but there\'s no list-blocked-members endpoint in the backend yet.',
-                      ),
+                      onTap: () => context.push('/profile/settings/blocked'),
                     ),
                     _NavRow(
                       label: 'Help & report a concern',

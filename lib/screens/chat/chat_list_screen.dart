@@ -1,9 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import '../../config/app_config.dart';
-import '../../models/profile.dart';
-import '../../repositories/profile_repository.dart';
-import '../../repositories/spotlight_repository.dart';
+import '../../models/conversation.dart';
+import '../../repositories/messaging_repository.dart';
 import '../../services/backend_error.dart';
 import '../../theme/app_colors.dart';
 import '../../theme/app_dimens.dart';
@@ -11,16 +10,13 @@ import '../../theme/app_text_styles.dart';
 import '../../widgets/member_avatar.dart';
 import '../../widgets/screen_header.dart';
 
-class _Thread {
-  _Thread({required this.otherProfile});
-  final Profile otherProfile;
-}
-
-/// The conversation list living under the "Chats" tab, built from every
-/// *accepted* Pray & Connect request the member is part of (§3:
-/// "Messaging requires an accepted Pray & Connect request in either
-/// direction"). The design only shows the full conversation itself
-/// (image 7); this list is the natural landing content for the tab.
+/// The conversation list under the "Chats" tab — rebuilt against the
+/// **confirmed** v3.2 mobile API guide's `GET /api/public/mobile/conversations`,
+/// which replaces the earlier approach of building this list client-side
+/// from `connection_requests` rows plus a `profile_details` lookup per
+/// row. The server now returns the partner profile, a last-message
+/// preview, an unread count and `can_message` directly — blocked members
+/// are already removed.
 class ChatListScreen extends StatefulWidget {
   const ChatListScreen({super.key});
 
@@ -29,10 +25,9 @@ class ChatListScreen extends StatefulWidget {
 }
 
 class _ChatListScreenState extends State<ChatListScreen> {
-  final _spotlightRepository = SpotlightRepository();
-  final _profileRepository = ProfileRepository();
+  final _repository = MessagingRepository();
 
-  List<_Thread> _threads = [];
+  List<Conversation> _conversations = [];
   bool _loading = true;
 
   @override
@@ -44,24 +39,8 @@ class _ChatListScreenState extends State<ChatListScreen> {
   Future<void> _load() async {
     setState(() => _loading = true);
     try {
-      final myProfileId = (await _profileRepository.myProfile()).id;
-      final rows = await _spotlightRepository.myAcceptedConnections();
-
-      final threads = <_Thread>[];
-      for (final row in rows) {
-        final requesterId = row['requester_id'].toString();
-        final addresseeId = row['addressee_id'].toString();
-        final otherId = requesterId == myProfileId ? addresseeId : requesterId;
-        try {
-          final otherProfile = await _profileRepository.profileDetails(otherId);
-          threads.add(_Thread(otherProfile: otherProfile));
-        } catch (_) {
-          // Skip a thread we can't resolve rather than failing the whole
-          // list — e.g. a stale row pointing at a deactivated profile.
-        }
-      }
-
-      if (mounted) setState(() => _threads = threads);
+      final result = await _repository.fetchConversations();
+      if (mounted) setState(() => _conversations = result.conversations);
     } catch (error) {
       if (mounted) BackendError.showSnackBar(context, error);
     } finally {
@@ -85,7 +64,7 @@ class _ChatListScreenState extends State<ChatListScreen> {
               Expanded(
                 child: _loading
                     ? const Center(child: CircularProgressIndicator(color: AppColors.lime))
-                    : _threads.isEmpty
+                    : _conversations.isEmpty
                         ? Center(
                             child: Text(
                               'No conversations yet — accepted Pray & Connect requests will show up here.',
@@ -97,20 +76,22 @@ class _ChatListScreenState extends State<ChatListScreen> {
                             onRefresh: _load,
                             color: AppColors.lime,
                             child: ListView.separated(
-                              itemCount: _threads.length,
+                              itemCount: _conversations.length,
                               separatorBuilder: (_, __) => const SizedBox(height: AppDimens.space3),
                               itemBuilder: (context, i) {
-                                final thread = _threads[i];
-                                final profile = thread.otherProfile;
+                                final conversation = _conversations[i];
+                                final partner = conversation.partner;
+                                final lastMessage = conversation.lastMessage;
+                                final hasUnread = conversation.unread > 0;
                                 return InkWell(
-                                  onTap: () => context.push('/chats/${profile.id}'),
+                                  onTap: () => context.push('/chats/${partner.id}'),
                                   child: Row(
                                     children: [
                                       SizedBox(
                                         width: 52,
                                         height: 52,
                                         child: MemberAvatar(
-                                          storagePath: profile.photoUrl,
+                                          storagePath: partner.photoUrl,
                                           bucket: AppConfig.bucketProfilePhotos,
                                           borderRadius: 26,
                                         ),
@@ -120,10 +101,27 @@ class _ChatListScreenState extends State<ChatListScreen> {
                                         child: Column(
                                           crossAxisAlignment: CrossAxisAlignment.start,
                                           children: [
-                                            Text(profile.name ?? 'Member', style: AppTextStyles.bodyBold()),
+                                            Row(
+                                              children: [
+                                                Expanded(
+                                                  child: Text(
+                                                    partner.fullName ?? 'Member',
+                                                    style: AppTextStyles.bodyBold(),
+                                                    maxLines: 1,
+                                                    overflow: TextOverflow.ellipsis,
+                                                  ),
+                                                ),
+                                                if (!conversation.canMessage) ...[
+                                                  Icon(Icons.lock_outline, size: 12, color: AppColors.muted),
+                                                  const SizedBox(width: 4),
+                                                ],
+                                              ],
+                                            ),
                                             const SizedBox(height: 2),
                                             Text(
-                                              profile.location ?? '',
+                                              lastMessage != null
+                                                  ? '${lastMessage.fromMe ? 'You: ' : ''}${lastMessage.body}'
+                                                  : (conversation.canMessage ? 'Say hello' : 'Pray & Connect pending'),
                                               style: AppTextStyles.secondary(),
                                               maxLines: 1,
                                               overflow: TextOverflow.ellipsis,
@@ -131,7 +129,19 @@ class _ChatListScreenState extends State<ChatListScreen> {
                                           ],
                                         ),
                                       ),
-                                      const Icon(Icons.chevron_right, color: AppColors.muted, size: 18),
+                                      if (hasUnread)
+                                        Container(
+                                          width: 20,
+                                          height: 20,
+                                          alignment: Alignment.center,
+                                          decoration: const BoxDecoration(color: AppColors.lime, shape: BoxShape.circle),
+                                          child: Text(
+                                            conversation.unread > 9 ? '9+' : '${conversation.unread}',
+                                            style: AppTextStyles.label(color: AppColors.ink),
+                                          ),
+                                        )
+                                      else
+                                        const Icon(Icons.chevron_right, color: AppColors.muted, size: 18),
                                     ],
                                   ),
                                 );

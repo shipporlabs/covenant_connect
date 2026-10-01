@@ -37,6 +37,8 @@ import '../screens/notifications/notifications_screen.dart';
 import '../screens/profile/profile_home_screen.dart';
 import '../screens/membership/membership_screen.dart';
 import '../screens/settings/profile_settings_screen.dart';
+import '../screens/settings/blocked_members_screen.dart';
+import '../screens/settings/receipts_screen.dart';
 import '../widgets/app_bottom_nav.dart';
 
 /// Root navigator key — used by routes that must escape the bottom-nav
@@ -272,6 +274,16 @@ final GoRouter appRouter = GoRouter(
       path: '/profile/settings',
       parentNavigatorKey: rootNavigatorKey,
       builder: (context, state) => const ProfileSettingsScreen(),
+    ),
+    GoRoute(
+      path: '/profile/settings/blocked',
+      parentNavigatorKey: rootNavigatorKey,
+      builder: (context, state) => const BlockedMembersScreen(),
+    ),
+    GoRoute(
+      path: '/profile/settings/receipts',
+      parentNavigatorKey: rootNavigatorKey,
+      builder: (context, state) => const ReceiptsScreen(),
     ),
   ],
 );

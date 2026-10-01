@@ -222,6 +222,101 @@ host) and what its 404 response body actually looks like for a genuinely
 blocked profile, so the client can tell the two cases apart without
 guessing.
 
+## 0f. October 2026 — v3.2 guide: messaging rebuilt as REST, Profile & Settings endpoint
+
+A new section of the mobile API guide ("Messages, message suggestions and
+Profile settings", v3.2) confirms a REST surface for two things this app
+previously built against raw Supabase table/RPC access:
+
+**Messaging.** `lib/repositories/messaging_repository.dart` was rewritten
+from direct `messages`/`message_reactions`/`message_reports` table
+access to the confirmed endpoints:
+
+| Was | Now (confirmed by v3.2) |
+| --- | --- |
+| `rpc('can_send_message', {profile_id})` | `can_message` comes back directly on `GET /conversations` and `GET /messages` — no separate preflight RPC |
+| `.from('messages').select()...or(...)` | `GET /messages?with=&limit=&before=` — oldest to newest, with `next_before` for paging older history, and opening a thread now marks incoming messages read server-side (no more separate `markRead`) |
+| `.from('messages').insert(...)` | `POST /messages` — confirmed `201 {"message":{...}}` on success, confirmed rejection shapes (`phone_detected`, `not_connected`, `blocked`, `suspended`, `empty`) surfaced via the server's own `message` text through `PublicApiException` |
+| `.from('message_reactions').upsert/delete` | `POST /message-react` — same emoji twice removes it, confirmed by the response's `reaction` being `null` |
+| `.from('message_reports').insert(...)` | `POST /message-report` |
+| Chats tab built from `connection_requests` rows + a `profile_details` lookup per row | `GET /conversations` — partner profile, last-message preview, unread count and `can_message` all in one call, blocked members already removed |
+| No message-starter help | `GET /suggestions?with=` — `icebreakers`/`daily_prompt`/`personal`, shown in `conversation_screen.dart` as chips above the compose bar per the guide's own usage instructions (personal first, then icebreakers, daily prompt in its own card; a tap only fills the box, never auto-sends) |
+
+The message shape itself changed too: the REST endpoint returns `from_me`
+instead of raw `sender_id`/`recipient_id`, so `lib/models/message.dart`
+(the old table-row model) was replaced by `lib/models/chat_message.dart`
+(`ChatMessage`) and `lib/models/conversation.dart`. The old file is left
+on disk but nothing imports it anymore.
+
+**Realtime is kept, but it's now a best-effort layer on top of REST, not
+confirmed by any guide.** The v3.2 guide doesn't mention a realtime
+channel at all — messaging is REST now — but `subscribeToIncoming` still
+subscribes to the same `messages` table `postgres_changes` stream the old
+version used, on the theory that the server still inserts into that table
+under the hood. If live incoming messages stop appearing, that's the
+first thing to check with the backend team; polling `fetchMessages` on an
+interval is the fallback if the realtime assumption turns out wrong.
+
+**Profile & Settings.** New `lib/repositories/settings_repository.dart`
+wraps the generic `GET/POST /settings/<section>` pair for all twelve
+confirmed sections (`home`, `profile`, `media`, `verification`, `match`,
+`visibility`, `notifications`, `blocked`, `billing`, `points`, `report`,
+`delete-account`). Wired up so far:
+
+- **Profile & settings home** (`profile_settings_screen.dart`): "Profile
+  completeness" now reads `settings/home`'s real `completion
+  {percent, missing}` instead of the old client-side estimate (a rough
+  fraction of filled `Profile` fields) — that estimate is kept only as a
+  fallback if the fetch fails, so the screen still renders something if
+  this endpoint is briefly unavailable.
+- **Blocked members** (new `lib/screens/settings/blocked_members_screen.dart`,
+  `/profile/settings/blocked`): previously a stub dialog that explicitly
+  said no list-blocked-members endpoint existed. It does now
+  (`settings/blocked`), with unblock wired to the same section's
+  `{action:"unblock", profile_id}`.
+- **Receipts and Invoices** (new `lib/screens/settings/receipts_screen.dart`,
+  `/profile/settings/receipts`): previously a stub promising a future
+  list. Now backed by `settings/billing`'s `invoices` array, each with a
+  **1-hour** `pdf_url` — fetched fresh on every "Download PDF" tap rather
+  than cached, since a link opened later in the session could already be
+  dead.
+- **Delete my account**: now goes through `settings/delete-account`
+  (`{action:"request", confirm:"DELETE"}`) instead of the earlier
+  `AuthRepository.requestAccountDeletion()`, which inserted directly into
+  an `account_deletion_requests` table per the v2 guide. That repository
+  method is left in place but unused by this screen now.
+
+**Deliberately not rebuilt in this pass**, to keep the change set
+reviewable — these still show as explanatory stub dialogs on Profile &
+Settings and are the natural next slice of this same work:
+
+- **Photos & intro video** → `settings/media`'s full upload flow
+  (`upload_url` → PUT to Supabase storage → `add`/`set_main`/`delete`) —
+  the design's 6-photo grid + intro video screen (screens 45–61) needs
+  real upload UI, not just a settings call.
+- **ID verification** → `settings/verification`'s status/stepper.
+- **Preferred match** → `settings/match` only covers age range
+  (`match_age_min`/`match_age_max`); the design screen also shows
+  location, denomination and relationship-goal filters with no confirmed
+  backend field for any of them yet.
+- **Who can see my profile** → `settings/visibility`'s `spotlight_public`
+  flag, plus whatever the design's other visibility toggles (last seen,
+  photos, church) map to — not confirmed field-by-field.
+- **Covenant Points' fuller screens** (Unlocks, Active benefits, Points
+  activity) → `settings/points`'s `active_benefits`/`unlocks`/`activity`
+  — `membership_screen.dart` already covers buying points; spending them
+  on a specific unlock isn't wired to a screen yet, just
+  `SettingsRepository.spendPoints()`.
+
+**Ask a question / Love Story submission.** Not covered by any guide —
+`ask_learn_repository.dart` and `love_stories_repository.dart` still go
+straight to the `community_questions`/`love_stories` tables per the v2
+guide's access rules, which is unchanged and still the right call here.
+One real bug fixed in this pass: `love_stories_screen.dart`'s "Share your
+story" dialog would submit an empty couple-name or story straight into
+the insert since only the ask-a-question dialog had an empty-text guard —
+both now validate before submitting.
+
 ## 1. What's wired up
 
 | Area | Files |

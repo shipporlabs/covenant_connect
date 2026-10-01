@@ -77,9 +77,13 @@ class _LoveStoriesScreenState extends State<LoveStoriesScreen> {
         ],
       ),
     );
-    if (submitted != true) return;
+    final coupleNames = coupleController.text.trim();
+    final story = storyController.text.trim();
+    // The dialog's own "Submit" button didn't validate before popping —
+    // an empty name or story would otherwise go straight into the insert.
+    if (submitted != true || coupleNames.isEmpty || story.isEmpty) return;
     try {
-      await _repository.submitStory(coupleNames: coupleController.text.trim(), story: storyController.text.trim());
+      await _repository.submitStory(coupleNames: coupleNames, story: story);
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Thank you — our team will review it.')));
       }
