@@ -317,6 +317,58 @@ story" dialog would submit an empty couple-name or story straight into
 the insert since only the ask-a-question dialog had an empty-text guard —
 both now validate before submitting.
 
+## 0g. October 2026, sixth pass — Home crash fix + Messages 404 handling + refresh
+
+Two bugs reported from the running app, both screenshots:
+
+**Home screen crash:** `type 'List<dynamic>' is not a subtype of type
+'Map<dynamic, dynamic>' in type cast`. Root cause was
+`SpotlightRepository.connectUsage()` (and the sibling
+`connectDailyLimit()`), which did a bare `Map<String, dynamic>.from(result
+as Map)` on an RPC response — the exact same shape surprise already fixed
+once in `MemberProfileDetail.fromMap` (§0e): PostgREST/RPC can come back
+as `[]` instead of `{}`/a bare row for an empty result, and a plain `as
+Map` throws instead of handling it. Both methods now check `result is
+List` (taking `.first` when non-empty) and `is Map` before casting,
+falling back to `{}` — shown on the dashboard as "0 of 0 left" — instead
+of crashing the whole screen. Every other call `home_dashboard_screen.dart`
+makes in its `Future.wait` (`myProfile`, `fetchMatches`, sound/notification
+`fetchAll`) already goes through a `.select()` or an already-guarded
+`fromMap`, so `connectUsage()` was the only unguarded one in that fan-out.
+
+**Messages screen showing the raw "not exposed" error:**
+`GET /api/public/mobile/conversations` 404s against the environment this
+was tested in, and `chat_list_screen.dart` had no fallback and no
+error-specific handling, so the raw
+`PublicEndpointNotExposedException` text ("The backend team hasn't
+exposed /api/public/mobile/conversations yet — raise it as a ticket
+before shipping this flow.") surfaced directly in a snackbar. There's no
+legacy non-REST path left to fall back to here — `fetchMessages` inside a
+conversation is REST-only too (no realtime-table equivalent was ever
+rebuilt for the thread view in the v3.2 rewrite, §0f) — so a client-side
+fallback list would open into a thread screen that 404s anyway. Instead,
+`chat_list_screen.dart` now catches `PublicEndpointNotExposedException`
+specifically and shows a dedicated "Messaging isn't available right now"
+empty-state with its own Retry button, rather than routing it through
+`BackendError.showSnackBar`. **This needs a real fix on the backend side**
+(deploying `/api/public/mobile/conversations`) before messaging works at
+all in this build; this pass only stops the raw error text from reaching
+the member.
+
+**Refresh, both screens:** explicit request — "add a refresh option let
+me be able to refresh or let refresh auto." Both screens already had
+pull-to-refresh via `RefreshIndicator`; added on top of that:
+- A visible, always-tappable refresh icon in the header (next to the
+  bell on Home, as `ScreenHeader`'s `trailing` slot on Chats) — shows a
+  small spinner in place of the icon while a refresh is in flight.
+- A silent background auto-refresh timer (`Timer.periodic`, 30s on Home,
+  25s on Chats) started in `initState` and cancelled in `dispose`. Silent
+  refreshes (`_load(silent: true)`) skip the full-screen loading spinner
+  and don't pop an error snackbar on failure, so a transient network blip
+  during a background poll doesn't interrupt whatever the member is
+  doing — the manual refresh button and pull-to-refresh gesture still
+  report errors directly since those are user-initiated.
+
 ## 1. What's wired up
 
 | Area | Files |

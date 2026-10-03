@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
@@ -46,15 +47,27 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen> {
   int _unreadNotifications = 0;
   bool _loading = true;
   final Set<String> _busyKeys = {};
+  Timer? _autoRefreshTimer;
 
   @override
   void initState() {
     super.initState();
     _load();
+    // "Let refresh auto" — keep the dashboard's numbers (quota, matches,
+    // unread count) current in the background without the member having
+    // to pull down manually. Silent on failure so a transient network
+    // blip doesn't pop a snackbar over whatever they're doing.
+    _autoRefreshTimer = Timer.periodic(const Duration(seconds: 30), (_) => _load(silent: true));
   }
 
-  Future<void> _load() async {
-    setState(() => _loading = true);
+  @override
+  void dispose() {
+    _autoRefreshTimer?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _load({bool silent = false}) async {
+    if (!silent) setState(() => _loading = true);
     try {
       final results = await Future.wait([
         _profileRepository.myProfile(),
@@ -80,7 +93,7 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen> {
         });
       }
     } catch (error) {
-      if (mounted) BackendError.showSnackBar(context, error);
+      if (mounted && !silent) BackendError.showSnackBar(context, error);
     } finally {
       if (mounted) setState(() => _loading = false);
     }
@@ -155,6 +168,14 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen> {
                                 Text('Good morning,', style: AppTextStyles.body(color: AppColors.muted)),
                                 Text(_profile?.name ?? 'Friend', style: AppTextStyles.displaySmall()),
                               ],
+                            ),
+                          ),
+                          InkWell(
+                            onTap: () => _load(),
+                            borderRadius: BorderRadius.circular(AppDimens.radiusCard),
+                            child: const Padding(
+                              padding: EdgeInsets.all(AppDimens.space2),
+                              child: Icon(Icons.refresh, color: AppColors.cream, size: 22),
                             ),
                           ),
                           GestureDetector(
