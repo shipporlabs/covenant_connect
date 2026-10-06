@@ -63,7 +63,9 @@ class _MemberProfileScreenState extends State<MemberProfileScreen> {
       _unavailable = false;
     });
     try {
-      final detail = await _profileRepository.fetchMobileProfile(widget.memberId);
+      final detail = await _profileRepository
+          .fetchMobileProfile(widget.memberId)
+          .timeout(const Duration(seconds: 20));
       if (mounted) {
         setState(() {
           _profile = detail.profile;
@@ -71,6 +73,10 @@ class _MemberProfileScreenState extends State<MemberProfileScreen> {
           _connection = detail.connection;
           _canMessage = detail.canMessage;
           _blocked = detail.blocked;
+          // Previously missing: this early `return` skipped the `finally`
+          // below, so `_loading` stayed true forever and the screen showed
+          // only the spinner even though the profile had loaded.
+          _loading = false;
         });
       }
       return;
@@ -92,8 +98,11 @@ class _MemberProfileScreenState extends State<MemberProfileScreen> {
     }
 
     try {
-      final profile = await _profileRepository.profileDetails(widget.memberId);
-      final gallery = await _mediaRepository.profileMediaFor(widget.memberId);
+      final profile = await _profileRepository.profileDetails(widget.memberId).timeout(const Duration(seconds: 20));
+      final gallery = await _mediaRepository
+          .profileMediaFor(widget.memberId)
+          .timeout(const Duration(seconds: 20))
+          .catchError((_) => <GalleryPhoto>[]);
       unawaited(_spotlightRepository.recordProfileView(widget.memberId));
       if (mounted) {
         setState(() {
@@ -180,12 +189,24 @@ class _MemberProfileScreenState extends State<MemberProfileScreen> {
         body: SafeArea(
           child: Padding(
             padding: const EdgeInsets.all(AppDimens.pageMargin),
-            child: Text(
-              // Per the v3.1 guide, a 404 from the profile endpoint means
-              // blocked/hidden/suspended, not a load failure — say so
-              // distinctly rather than a generic error.
-              _unavailable ? "This profile isn't available." : "Couldn't load this profile.",
-              style: AppTextStyles.body(),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                IconButton(
+                  onPressed: () => context.pop(),
+                  icon: const Icon(Icons.chevron_left, color: AppColors.cream),
+                ),
+                const SizedBox(height: AppDimens.space4),
+                Text(
+                  // Per the v3.1 guide, a 404 from the profile endpoint means
+                  // blocked/hidden/suspended, not a load failure — say so
+                  // distinctly rather than a generic error.
+                  _unavailable ? "This profile isn't available." : "Couldn't load this profile.",
+                  style: AppTextStyles.body(),
+                ),
+                const SizedBox(height: AppDimens.space4),
+                SecondaryButton(label: 'Try again', onPressed: _load),
+              ],
             ),
           ),
         ),
@@ -281,11 +302,11 @@ class _MemberProfileScreenState extends State<MemberProfileScreen> {
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                Text('Seek warm intro', style: AppTextStyles.bodyBold(color: AppColors.ink)),
+                                Text('Seek warm intro', style: AppTextStyles.bodyBold(color: AppColors.cream)),
                                 const SizedBox(height: 2),
                                 Text(
                                   'An advisor calls you, then sets up the meet',
-                                  style: AppTextStyles.secondary(color: AppColors.ink.withOpacity(0.7)),
+                                  style: AppTextStyles.secondary(color: AppColors.cream.withOpacity(0.75)),
                                 ),
                               ],
                             ),
