@@ -40,6 +40,8 @@ import '../screens/settings/profile_settings_screen.dart';
 import '../screens/settings/blocked_members_screen.dart';
 import '../screens/settings/receipts_screen.dart';
 import '../widgets/app_bottom_nav.dart';
+import '../repositories/messaging_repository.dart';
+import '../services/public_api_client.dart';
 
 /// Root navigator key — used by routes that must escape the bottom-nav
 /// shell entirely (splash, onboarding, auth, questionnaire, the
@@ -289,21 +291,86 @@ final GoRouter appRouter = GoRouter(
 );
 
 /// Wraps the active tab's navigator with the persistent bottom nav bar.
-class _AppShell extends StatelessWidget {
+///
+/// Also owns the Chats tab's unread-message badge: a stateful shell (not
+/// just the Chats tab's own screen) is the only place that's mounted no
+/// matter which tab is active, so this is where that count has to live if
+/// it's going to show up while the member is sitting on Home, Browse,
+/// Community or Profile rather than only once they open Chats.
+class _AppShell extends StatefulWidget {
   const _AppShell({required this.navigationShell});
 
   final StatefulNavigationShell navigationShell;
 
   @override
+  State<_AppShell> createState() => _AppShellState();
+}
+
+class _AppShellState extends State<_AppShell> {
+  // kNavItems order is Home, Matches, Chats, Community, Profile — see
+  // app_bottom_nav.dart.
+  static const int _chatsTabIndex = 2;
+
+  final _messagingRepository = MessagingRepository();
+
+  int _unreadMessages = 0;
+  Timer? _unreadPollTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    _refreshUnreadCount();
+    // Same quiet-polling pattern as the Chats tab's own list (see
+    // chat_list_screen.dart) — keeps the badge current even while the
+    // member is on a different tab, without ever surfacing an error for
+    // a background check they didn't ask for.
+    _unreadPollTimer = Timer.periodic(const Duration(seconds: 25), (_) => _refreshUnreadCount());
+  }
+
+  @override
+  void dispose() {
+    _unreadPollTimer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  void didUpdateWidget(covariant _AppShell oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // Catch up immediately on switching into the Chats tab, rather than
+    // waiting up to 25s for the next poll — e.g. right after coming back
+    // from a conversation, where opening it marked that thread read
+    // server-side (see MessagingRepository.fetchMessages) and the badge
+    // should reflect that without delay.
+    final enteredChats = oldWidget.navigationShell.currentIndex != _chatsTabIndex &&
+        widget.navigationShell.currentIndex == _chatsTabIndex;
+    if (enteredChats) _refreshUnreadCount();
+  }
+
+  Future<void> _refreshUnreadCount() async {
+    try {
+      final result = await _messagingRepository.fetchConversations();
+      if (mounted) setState(() => _unreadMessages = result.totalUnread);
+    } on PublicEndpointNotExposedException {
+      // Not deployed yet server-side — just show no badge rather than
+      // spamming retries or an error the member never asked for.
+    } catch (_) {
+      // Silent: this is a background badge count, not a user-initiated
+      // action, so there's nothing to show an error for here. The Chats
+      // tab's own screen still reports a real failure when it's open.
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
     return Scaffold(
-      body: navigationShell,
+      body: widget.navigationShell,
       bottomNavigationBar: AppBottomNav(
-        currentIndex: navigationShell.currentIndex,
-        onTap: (index) => navigationShell.goBranch(
+        currentIndex: widget.navigationShell.currentIndex,
+        onTap: (index) => widget.navigationShell.goBranch(
           index,
-          initialLocation: index == navigationShell.currentIndex,
+          initialLocation: index == widget.navigationShell.currentIndex,
         ),
+        badgeCounts: {_chatsTabIndex: _unreadMessages},
       ),
     );
   }

@@ -95,7 +95,24 @@ class PublicApiClient {
       throw PublicApiException(response.statusCode, response.body, message: message);
     }
     if (response.body.isEmpty) return {};
-    return jsonDecode(response.body) as Map<String, dynamic>;
+    final decoded = jsonDecode(response.body);
+    // Same shape surprise already fixed once in
+    // `SpotlightRepository.connectUsage()` for the Supabase RPC path —
+    // turns out it isn't only an RPC quirk: a REST endpoint here can
+    // apparently also come back with a bare `[]` instead of `{}` for an
+    // "empty" result (seen from the Chats tab's `/conversations` call
+    // with no threads yet). A bare `as Map` then throws exactly
+    // "type 'List<dynamic>' is not a subtype of type 'Map<dynamic,
+    // dynamic>' in type cast", which is the crash this guards against —
+    // every repository that calls `get`/`post` goes through here, so
+    // fixing it in this one shared spot covers all of them instead of
+    // guarding each call site separately.
+    if (decoded is Map) return Map<String, dynamic>.from(decoded);
+    if (decoded is List) {
+      final first = decoded.isNotEmpty ? decoded.first : null;
+      return first is Map ? Map<String, dynamic>.from(first) : <String, dynamic>{};
+    }
+    return <String, dynamic>{};
   }
 }
 
