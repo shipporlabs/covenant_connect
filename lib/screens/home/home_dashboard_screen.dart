@@ -7,8 +7,7 @@ import '../../data/mock_data.dart';
 import '../../models/match_card.dart';
 import '../../models/profile.dart';
 import '../../models/sound_item.dart';
-import '../../repositories/notifications_repository.dart';
-import '../../repositories/profile_repository.dart';
+import '../../repositories/home_repository.dart';
 import '../../repositories/sound_repository.dart';
 import '../../repositories/spotlight_repository.dart';
 import '../../services/backend_error.dart';
@@ -33,10 +32,9 @@ class HomeDashboardScreen extends StatefulWidget {
 }
 
 class _HomeDashboardScreenState extends State<HomeDashboardScreen> {
-  final _profileRepository = ProfileRepository();
+  final _homeRepository = HomeRepository();
   final _spotlightRepository = SpotlightRepository();
   final _soundRepository = SoundRepository();
-  final _notificationsRepository = NotificationsRepository();
 
   Profile? _profile;
   List<MatchCard> _matches = [];
@@ -70,26 +68,29 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen> {
     if (!silent) setState(() => _loading = true);
     try {
       final results = await Future.wait([
-        _profileRepository.myProfile(),
+        // v3.3: one call for the profile row, unread/pending counts and
+        // Points. Replaces `my_profile()` + the notifications list.
+        _homeRepository.fetchHome(),
         _spotlightRepository.fetchMatches(),
         _spotlightRepository.connectUsage(),
         _soundRepository.fetchAll(),
-        _notificationsRepository.fetchAll(),
       ]);
+
+      final home = results[0] as HomeData;
 
       final matchesResult = results[1] as MatchesResult;
       final usage = results[2] as Map<String, dynamic>;
 
       if (mounted) {
         setState(() {
-          _profile = results[0] as Profile;
+          _profile = home.me;
           _matches = matchesResult.matches.take(2).toList();
           _profileReady = matchesResult.profileReady;
           _connectsUsed = _extractInt(usage, ['connects_used', 'used', 'matches_used', 'count']);
           _connectsLimit = _extractInt(usage, ['connects_limit', 'limit', 'matches_limit', 'daily_limit']);
           final sounds = results[3] as List<SoundItem>;
           _featuredSound = sounds.isNotEmpty ? sounds.first : null;
-          _unreadNotifications = (results[4] as List).where((n) => n.read == false).length;
+          _unreadNotifications = home.unreadNotifications;
         });
       }
     } catch (error) {

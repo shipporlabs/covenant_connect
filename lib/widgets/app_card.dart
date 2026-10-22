@@ -14,6 +14,7 @@ class AppCard extends StatelessWidget {
     this.active = false,
     this.padding = const EdgeInsets.all(AppDimens.space4),
     this.onTap,
+    this.onLongPress,
     this.margin,
   });
 
@@ -21,6 +22,7 @@ class AppCard extends StatelessWidget {
   final bool active;
   final EdgeInsetsGeometry padding;
   final VoidCallback? onTap;
+  final VoidCallback? onLongPress;
   final EdgeInsetsGeometry? margin;
 
   @override
@@ -40,9 +42,10 @@ class AppCard extends StatelessWidget {
       child: child,
     );
 
-    if (onTap == null) return card;
+    if (onTap == null && onLongPress == null) return card;
     return InkWell(
       onTap: onTap,
+      onLongPress: onLongPress,
       borderRadius: BorderRadius.circular(AppDimens.radiusCard),
       child: card,
     );

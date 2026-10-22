@@ -44,8 +44,9 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
   Future<void> _load() async {
     setState(() => _loading = true);
     try {
-      final notifications = await _repository.fetchAll();
-      if (mounted) setState(() => _notifications = notifications);
+      // v3.3: REST list (also returns `unread_count` for the bell badge).
+      final page = await _repository.fetchPage();
+      if (mounted) setState(() => _notifications = page.items);
     } catch (error) {
       if (mounted) BackendError.showSnackBar(context, error);
     } finally {
@@ -63,9 +64,36 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
           .toList();
     });
     try {
-      await _repository.markRead(notification.id);
+      await _repository.act('read', id: notification.id);
     } catch (error) {
       if (mounted) BackendError.showSnackBar(context, error);
+    }
+  }
+
+  AppNotification _withReadAt(AppNotification n, DateTime? readAt) =>
+      AppNotification(id: n.id, title: n.title, body: n.body, createdAt: n.createdAt, kind: n.kind, readAt: readAt);
+
+  /// Long-press toggles one back to unread.
+  Future<void> _markUnread(AppNotification notification) async {
+    if (!notification.read) return;
+    setState(() => _notifications = _notifications.map((n) => n.id == notification.id ? _withReadAt(n, null) : n).toList());
+    try {
+      await _repository.act('unread', id: notification.id);
+    } catch (error) {
+      if (mounted) BackendError.showSnackBar(context, error);
+    }
+  }
+
+  Future<void> _markAll({required bool read}) async {
+    final now = DateTime.now();
+    setState(() => _notifications = _notifications.map((n) => _withReadAt(n, read ? now : null)).toList());
+    try {
+      await _repository.act(read ? 'read_all' : 'unread_all');
+    } catch (error) {
+      if (mounted) {
+        BackendError.showSnackBar(context, error);
+        _load();
+      }
     }
   }
 
@@ -92,7 +120,15 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                     onPressed: () => context.pop(),
                     icon: const Icon(Icons.chevron_left, color: AppColors.cream),
                   ),
-                  Text('Notifications', style: AppTextStyles.heading()),
+                  Expanded(child: Text('Notifications', style: AppTextStyles.heading())),
+                  if (_notifications.isNotEmpty)
+                    TextButton(
+                      onPressed: () => _markAll(read: _notifications.any((n) => !n.read)),
+                      child: Text(
+                        _notifications.any((n) => !n.read) ? 'Mark all read' : 'Mark all unread',
+                        style: AppTextStyles.bodyBold(color: AppColors.lime),
+                      ),
+                    ),
                 ],
               ),
               const SizedBox(height: AppDimens.space4),
@@ -112,6 +148,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                                 return AppCard(
                                   active: !n.read,
                                   onTap: () => _markRead(n),
+                                  onLongPress: () => _markUnread(n),
                                   child: Row(
                                     children: [
                                       if (!n.read)

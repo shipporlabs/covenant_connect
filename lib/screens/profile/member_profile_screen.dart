@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
 import '../../config/app_config.dart';
 import '../../models/profile.dart';
@@ -162,6 +163,91 @@ class _MemberProfileScreenState extends State<MemberProfileScreen> {
     }
   }
 
+  /// v3.3 `GET /share?type=member&id=`. Copies the link to the clipboard.
+  /// (Add the `share_plus` package and pass `title`/`text`/`url` to
+  /// `Share.share` to open the native share sheet instead.)
+  Future<void> _share() async {
+    final profile = _profile;
+    if (profile == null) return;
+    try {
+      final link = await _spotlightRepository.shareLink(profile.id);
+      await Clipboard.setData(ClipboardData(text: link.url));
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Share link copied.')));
+    } catch (error) {
+      if (mounted) BackendError.showSnackBar(context, error);
+    }
+  }
+
+  /// v3.3 `POST /match-report` with an optional "also block" switch.
+  Future<void> _report() async {
+    final profile = _profile;
+    if (profile == null) return;
+    final reasons = await _spotlightRepository.reportReasons();
+    if (!mounted) return;
+    String? reason;
+    bool alsoBlock = false;
+    final detail = TextEditingController();
+    final submitted = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: AppColors.inkDeep,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheet) => Padding(
+          padding: EdgeInsets.fromLTRB(AppDimens.pageMargin, AppDimens.space4, AppDimens.pageMargin,
+              MediaQuery.of(ctx).viewInsets.bottom + AppDimens.space4),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('Report this member', style: AppTextStyles.displaySmall()),
+              const SizedBox(height: AppDimens.space3),
+              Wrap(
+                spacing: AppDimens.space2,
+                runSpacing: AppDimens.space2,
+                children: [
+                  for (final r in reasons)
+                    GestureDetector(
+                      onTap: () => setSheet(() => reason = r),
+                      child: AppPill(label: r.replaceAll('_', ' '), active: reason == r),
+                    ),
+                ],
+              ),
+              const SizedBox(height: AppDimens.space3),
+              TextField(
+                controller: detail,
+                maxLines: 3,
+                style: AppTextStyles.body(),
+                decoration: const InputDecoration(hintText: 'Add detail (optional)'),
+              ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                activeColor: AppColors.lime,
+                value: alsoBlock,
+                onChanged: (v) => setSheet(() => alsoBlock = v),
+                title: Text('Also block this member', style: AppTextStyles.body()),
+              ),
+              const SizedBox(height: AppDimens.space2),
+              PrimaryButton(label: 'Submit report', onPressed: reason == null ? null : () => Navigator.pop(ctx, true)),
+            ],
+          ),
+        ),
+      ),
+    );
+    final text = detail.text;
+    detail.dispose();
+    if (submitted != true || reason == null) return;
+    try {
+      final blocked = await _spotlightRepository.reportMember(profile.id, reason!, detail: text, alsoBlock: alsoBlock);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(blocked ? 'Reported and blocked. Thank you.' : 'Report sent. Thank you.')),
+      );
+      if (blocked) context.pop();
+    } catch (error) {
+      if (mounted) BackendError.showSnackBar(context, error);
+    }
+  }
+
   Future<void> _save() async {
     final profile = _profile;
     if (profile == null) return;
@@ -248,7 +334,14 @@ class _MemberProfileScreenState extends State<MemberProfileScreen> {
                     Positioned(
                       top: AppDimens.space4,
                       right: AppDimens.pageMargin,
-                      child: Text('Report', style: AppTextStyles.bodyBold(color: AppColors.cream)),
+                      child: GestureDetector(
+                        onTap: _report,
+                        behavior: HitTestBehavior.opaque,
+                        child: Padding(
+                          padding: const EdgeInsets.all(AppDimens.space2),
+                          child: Text('Report', style: AppTextStyles.bodyBold(color: AppColors.cream)),
+                        ),
+                      ),
                     ),
                   ],
                 ),
@@ -346,8 +439,7 @@ class _MemberProfileScreenState extends State<MemberProfileScreen> {
                         Expanded(
                           child: SecondaryButton(
                             label: 'Share',
-                            onPressed: () => ScaffoldMessenger.of(context)
-                                .showSnackBar(const SnackBar(content: Text('Share link copied.'))),
+                            onPressed: _share,
                           ),
                         ),
                       ],

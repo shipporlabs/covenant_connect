@@ -1,4 +1,5 @@
 import 'package:supabase_flutter/supabase_flutter.dart';
+import '../services/public_api_client.dart';
 import 'profile_repository.dart';
 
 /// An in-app alert, from the real `notifications` table (v2 guide §13
@@ -44,9 +45,35 @@ class AppNotification {
 /// auth user id, so this now resolves the caller's profile id first —
 /// the earlier code filtered on a `user_id` column neither table has.
 class NotificationsRepository {
-  NotificationsRepository({ProfileRepository? profileRepository}) : _profileRepository = profileRepository ?? ProfileRepository();
+  NotificationsRepository({ProfileRepository? profileRepository, PublicApiClient? apiClient})
+      : _profileRepository = profileRepository ?? ProfileRepository(),
+        _api = apiClient ?? PublicApiClient();
 
   final ProfileRepository _profileRepository;
+  final PublicApiClient _api;
+
+  /// v3.3 REST list: `GET /notifications?filter=all|unread&limit=50`.
+  /// Returns the notifications plus the server's `unread_count`
+  /// (for the bell badge).
+  Future<({List<AppNotification> items, int unreadCount})> fetchPage({bool unreadOnly = false, int limit = 50}) async {
+    final result = await _api.get('/api/public/mobile/notifications',
+        query: {'filter': unreadOnly ? 'unread' : 'all', 'limit': '$limit'});
+    final raw = result['notifications'];
+    final items = raw is List
+        ? raw.whereType<Map>().map((m) => AppNotification.fromMap(Map<String, dynamic>.from(m))).toList()
+        : <AppNotification>[];
+    final unread = result['unread_count'];
+    return (items: items, unreadCount: unread is num ? unread.toInt() : items.where((n) => !n.read).length);
+  }
+
+  /// `POST /notifications` with action `read` | `unread` | `read_all` |
+  /// `unread_all` | `delete`. Always returns the new unread count so the
+  /// bell badge can update without another request.
+  Future<int> act(String action, {String? id}) async {
+    final result = await _api.post('/api/public/mobile/notifications', {'action': action, if (id != null) 'id': id});
+    final unread = result['unread_count'];
+    return unread is num ? unread.toInt() : 0;
+  }
 
   SupabaseClient get _client => Supabase.instance.client;
 

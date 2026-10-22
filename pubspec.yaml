@@ -10,6 +10,8 @@ dependencies:
   flutter:
     sdk: flutter
   cupertino_icons: ^1.0.8
+  share_plus: ^10.1.2
+
 
   # Routing — powers the persistent bottom nav (StatefulShellRoute) and the
   # full-screen pushes (conversation, settings) that intentionally hide it.

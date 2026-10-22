@@ -95,14 +95,25 @@ class SpotlightRepository {
   /// unlimited; `extra_connect` boosts add up to five more a day.
   Future<Map<String, dynamic>> connectUsage() async {
     final result = await _client.rpc('connect_usage');
-    return Map<String, dynamic>.from(result as Map);
+    // PostgREST/RPC can come back as `[]` instead of `{}` for an empty
+    // result (same shape surprise already fixed once in
+    // `MemberProfileDetail.fromMap`) — a bare `as Map` then throws
+    // "type 'List<dynamic>' is not a subtype of type 'Map<dynamic,
+    // dynamic>'", which is exactly the crash reported on the Home
+    // screen. Guard with `is Map` and fall back to an empty map (shown
+    // as "0 of 0 left" by `_extractInt`) instead of crashing.
+    final row = result is List ? (result.isNotEmpty ? result.first : null) : result;
+    return row is Map ? Map<String, dynamic>.from(row) : <String, dynamic>{};
   }
 
   /// Confirmed in §5: "`connect_daily_limit(me)` returns just the
   /// limit." — takes **my own** profile id, not a target's.
   Future<Map<String, dynamic>> connectDailyLimit(String myProfileId) async {
     final result = await _client.rpc('connect_daily_limit', params: {'profile_id': myProfileId});
-    return Map<String, dynamic>.from(result as Map);
+    // Same defensive cast as `connectUsage` above — don't let an
+    // empty-list response crash this.
+    final row = result is List ? (result.isNotEmpty ? result.first : null) : result;
+    return row is Map ? Map<String, dynamic>.from(row) : <String, dynamic>{};
   }
 
   /// "Pray & Connect". `connection_requests` keys on `requester_id` /
@@ -192,5 +203,38 @@ class SpotlightRepository {
       // Best-effort — never let a view-tracking failure surface to the
       // member looking at someone's profile.
     }
+  }
+
+  /// `GET /share?type=member&id=<profile id>` (v3.3 §3). Returns the web
+  /// `url`, the in-app `app_url`, and `title`/`text` for a share sheet.
+  Future<({String url, String title, String text})> shareLink(String profileId, {String type = 'member'}) async {
+    final r = await _api.get('/api/public/mobile/share', query: {'type': type, 'id': profileId});
+    return (
+      url: (r['url'] ?? '').toString(),
+      title: (r['title'] ?? 'Covenant Connect').toString(),
+      text: (r['text'] ?? '').toString(),
+    );
+  }
+
+  /// `GET /match-report` → allowed reasons.
+  Future<List<String>> reportReasons() async {
+    try {
+      final r = await _api.get('/api/public/mobile/match-report');
+      final raw = r['reasons'];
+      if (raw is List && raw.isNotEmpty) return raw.map((e) => e.toString()).toList();
+    } catch (_) {}
+    return const ['fake_profile', 'inappropriate', 'harassment', 'scam', 'underage', 'other'];
+  }
+
+  /// `POST /match-report`. Staff are alerted automatically; [alsoBlock]
+  /// blocks the member in the same call.
+  Future<bool> reportMember(String profileId, String reason, {String? detail, bool alsoBlock = false}) async {
+    final r = await _api.post('/api/public/mobile/match-report', {
+      'profile_id': profileId,
+      'reason': reason,
+      if (detail != null && detail.trim().isNotEmpty) 'detail': detail.trim(),
+      'also_block': alsoBlock,
+    });
+    return r['blocked'] == true;
   }
 }
