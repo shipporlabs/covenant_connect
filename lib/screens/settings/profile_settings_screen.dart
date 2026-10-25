@@ -277,7 +277,10 @@ class _ProfileSettingsScreenState extends State<ProfileSettingsScreen> {
                               const SizedBox(height: AppDimens.space1),
                               TextButton(
                                 style: TextButton.styleFrom(padding: EdgeInsets.zero, minimumSize: Size.zero),
-                                onPressed: () {},
+                                onPressed: () async {
+                                  await context.push('/profile/settings/edit');
+                                  if (mounted) _load();
+                                },
                                 child: Text('Edit profile', style: AppTextStyles.bodyBold(color: AppColors.lime)),
                               ),
                             ],

@@ -91,6 +91,16 @@ class _ProfileHomeScreenState extends State<ProfileHomeScreen> {
                 ),
               const SizedBox(height: AppDimens.space8),
               _MenuTile(
+                icon: Icons.edit_outlined,
+                title: 'Edit profile',
+                subtitle: 'Your details, faith and what you are looking for',
+                onTap: () async {
+                  await context.push('/profile/settings/edit');
+                  if (mounted) _load();
+                },
+              ),
+              const SizedBox(height: AppDimens.space3),
+              _MenuTile(
                 icon: Icons.workspace_premium_outlined,
                 title: 'Membership',
                 subtitle: 'You are on ${profile?.displayTier ?? 'Seeker'}',
