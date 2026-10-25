@@ -45,6 +45,7 @@ class _MemberProfileScreenState extends State<MemberProfileScreen> {
 
   Profile? _profile;
   List<GalleryPhoto> _gallery = [];
+  Map<String, dynamic> _shared = {};
   String _connection = 'none';
   bool _canMessage = false;
   bool _blocked = false;
@@ -71,6 +72,7 @@ class _MemberProfileScreenState extends State<MemberProfileScreen> {
         setState(() {
           _profile = detail.profile;
           _gallery = detail.media;
+          _shared = detail.sharedAnswers;
           _connection = detail.connection;
           _canMessage = detail.canMessage;
           _blocked = detail.blocked;
@@ -109,6 +111,7 @@ class _MemberProfileScreenState extends State<MemberProfileScreen> {
         setState(() {
           _profile = profile;
           _gallery = gallery;
+          _shared = {};
           // Not available from this fallback path — only the REST
           // endpoint above returns connection/permission state.
           _connection = 'none';
@@ -299,191 +302,227 @@ class _MemberProfileScreenState extends State<MemberProfileScreen> {
       );
     }
 
-    final tags = <String>[
-      if (profile.isVerified) 'ID verified',
-      if (profile.timeline != null) profile.timeline!,
-      if (profile.denomination != null) profile.denomination!,
-    ];
+    final firstName = (profile.name ?? 'Member').trim().split(' ').first;
+    final subline = [
+      profile.location,
+      profile.maritalStatus,
+      if (profile.isVerified) 'Verified',
+    ].whereType<String>().where((e) => e.trim().isNotEmpty).join(' \u00B7 ');
+
+    String? join(List<String?> parts) {
+      final v = parts.whereType<String>().where((e) => e.trim().isNotEmpty).join(' \u00B7 ');
+      return v.isEmpty ? null : v;
+    }
+
+    final children = _shared['children']?.toString();
+    final facts = <(String, String?)>[
+      ('Faith', join([profile.denomination, profile.faithLevel])),
+      ('Timeline', profile.timeline),
+      ('Children', children),
+      ('Approach', profile.approach),
+      ('Profession', profile.profession),
+      ('Praying for', profile.goal),
+    ].where((f) => (f.$2 ?? '').trim().isNotEmpty).toList();
+
+    final about = (profile.headline ?? '').trim();
+    final hasPhoto = (profile.photoUrl ?? '').isNotEmpty;
+    final topInset = MediaQuery.of(context).padding.top;
 
     return Scaffold(
       backgroundColor: AppColors.inkDeep,
-      body: SafeArea(
-        bottom: false,
-        child: SingleChildScrollView(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              SizedBox(
-                height: 300,
-                child: Stack(
-                  children: [
-                    Positioned.fill(
-                      child: MemberAvatar(
-                        storagePath: profile.photoUrl,
-                        bucket: AppConfig.bucketProfilePhotos,
-                      ),
-                    ),
-                    Positioned(
-                      top: AppDimens.space2,
-                      left: AppDimens.pageMargin,
-                      child: IconButton(
-                        onPressed: () => context.pop(),
-                        icon: const Icon(Icons.chevron_left, color: AppColors.cream),
-                      ),
-                    ),
-                    Positioned(
-                      top: AppDimens.space4,
-                      right: AppDimens.pageMargin,
-                      child: GestureDetector(
-                        onTap: _report,
-                        behavior: HitTestBehavior.opaque,
-                        child: Padding(
-                          padding: const EdgeInsets.all(AppDimens.space2),
-                          child: Text('Report', style: AppTextStyles.bodyBold(color: AppColors.cream)),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: AppDimens.pageMargin),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const SizedBox(height: AppDimens.space4),
-                    Text(
-                      '${profile.name ?? 'Member'}${profile.age != null ? ', ${profile.age}' : ''}',
-                      style: AppTextStyles.displaySmall(),
-                    ),
-                    const SizedBox(height: AppDimens.space1),
-                    Text(
-                      [profile.location, profile.maritalStatus].whereType<String>().join(' · '),
-                      style: AppTextStyles.secondary(),
-                    ),
-                    const SizedBox(height: AppDimens.space3),
-                    Wrap(
-                      spacing: AppDimens.space2,
-                      runSpacing: AppDimens.space2,
-                      children: tags
-                          .map((t) => AppPill(label: t, active: t.toLowerCase().contains('verified')))
-                          .toList(),
-                    ),
-                    if (_blocked) ...[
-                      const SizedBox(height: AppDimens.space3),
-                      Container(
-                        width: double.infinity,
-                        padding: const EdgeInsets.all(AppDimens.space3),
-                        decoration: BoxDecoration(
-                          color: AppColors.cardFillDark,
-                          borderRadius: BorderRadius.circular(AppDimens.radiusCard),
-                          border: Border.all(color: AppColors.muted, width: AppDimens.borderWidth),
-                        ),
-                        child: Text(
-                          "You and this member can't connect right now.",
-                          style: AppTextStyles.secondary(),
-                        ),
-                      ),
-                    ],
-                    const SizedBox(height: AppDimens.space4),
-                    AppCard(
-                      active: true,
-                      onTap: _seekWarmIntro,
-                      child: Row(
-                        children: [
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text('Seek warm intro', style: AppTextStyles.bodyBold(color: AppColors.cream)),
-                                const SizedBox(height: 2),
-                                Text(
-                                  'An advisor calls you, then sets up the meet',
-                                  style: AppTextStyles.secondary(color: AppColors.cream.withOpacity(0.75)),
-                                ),
-                              ],
+      body: SingleChildScrollView(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            // Hero: the photo, or a large serif initial on an olive tile
+            // when the member hasn't uploaded one (matches "16-member-profile").
+            SizedBox(
+              height: 270 + topInset,
+              child: Stack(
+                children: [
+                  Positioned.fill(
+                    child: hasPhoto
+                        ? MemberAvatar(storagePath: profile.photoUrl, bucket: AppConfig.bucketProfilePhotos)
+                        : Container(
+                            color: _tileFill,
+                            alignment: Alignment.center,
+                            child: Text(
+                              firstName.isEmpty ? '?' : firstName[0].toUpperCase(),
+                              style: AppTextStyles.displayLarge(color: _tileLetter).copyWith(fontSize: 150, height: 1),
                             ),
                           ),
-                          Container(
-                            width: 34,
-                            height: 34,
-                            decoration: const BoxDecoration(shape: BoxShape.circle, color: AppColors.lime),
-                            child: const Icon(Icons.arrow_forward, size: 18, color: AppColors.ink),
-                          ),
-                        ],
+                  ),
+                  Positioned(
+                    top: topInset + AppDimens.space1,
+                    left: AppDimens.space2,
+                    child: IconButton(
+                      onPressed: () => context.pop(),
+                      icon: const Icon(Icons.chevron_left, color: AppColors.cream, size: 28),
+                    ),
+                  ),
+                  Positioned(
+                    top: topInset + AppDimens.space3,
+                    right: AppDimens.pageMargin,
+                    child: GestureDetector(
+                      onTap: _report,
+                      behavior: HitTestBehavior.opaque,
+                      child: Padding(
+                        padding: const EdgeInsets.all(AppDimens.space1),
+                        child: Text('Report', style: AppTextStyles.bodyBold(color: AppColors.cream)),
                       ),
                     ),
+                  ),
+                ],
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: AppDimens.pageMargin),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const SizedBox(height: AppDimens.space4),
+                  Text(
+                    '${profile.name ?? 'Member'}${profile.age != null ? ', ${profile.age}' : ''}',
+                    style: AppTextStyles.displaySmall().copyWith(fontSize: 26),
+                  ),
+                  const SizedBox(height: AppDimens.space1),
+                  if (subline.isNotEmpty) Text(subline, style: AppTextStyles.secondary()),
+                  if (_blocked) ...[
                     const SizedBox(height: AppDimens.space3),
-                    Row(
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(AppDimens.space3),
+                      decoration: BoxDecoration(
+                        color: AppColors.cardFillDark,
+                        borderRadius: BorderRadius.circular(AppDimens.radiusCard),
+                        border: Border.all(color: AppColors.muted, width: AppDimens.borderWidth),
+                      ),
+                      child: Text("You and this member can't connect right now.", style: AppTextStyles.secondary()),
+                    ),
+                  ],
+                  const SizedBox(height: AppDimens.space4),
+                  AppCard(
+                    active: true,
+                    onTap: _seekWarmIntro,
+                    child: Row(
                       children: [
-                        Expanded(
-                          flex: 2,
-                          child: PrimaryButton(
-                            // `connection` from the v3.1 profile endpoint
-                            // tells us up front whether a request is
-                            // already pending or accepted, so the button
-                            // doesn't invite a duplicate one.
-                            label: _acting
-                                ? 'Sending...'
-                                : _connection == 'accepted'
-                                    ? 'Connected'
-                                    : _connection == 'pending'
-                                        ? 'Request sent'
-                                        : 'Pray & Connect',
-                            onPressed: _acting || _blocked || _connection != 'none' ? null : _prayAndConnect,
-                          ),
-                        ),
-                        const SizedBox(width: AppDimens.space3),
-                        Expanded(child: SecondaryButton(label: 'Save', onPressed: _save)),
+                        const Icon(Icons.star_border, color: AppColors.lime, size: 24),
                         const SizedBox(width: AppDimens.space3),
                         Expanded(
-                          child: SecondaryButton(
-                            label: 'Share',
-                            onPressed: _share,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text('Seek warm intro', style: AppTextStyles.bodyBold(color: AppColors.lime)),
+                              const SizedBox(height: 2),
+                              Text(
+                                'A journey advisor will call you, then arrange the introduction.',
+                                style: AppTextStyles.secondary(color: AppColors.cream.withOpacity(0.75)).copyWith(fontSize: 11.5),
+                              ),
+                            ],
                           ),
                         ),
                       ],
                     ),
-                    const SizedBox(height: AppDimens.space6),
-                    if (_gallery.isNotEmpty) ...[
-                      Text('GALLERY', style: AppTextStyles.label(color: AppColors.muted)),
-                      const SizedBox(height: AppDimens.space3),
-                      SizedBox(
-                        height: 90,
-                        child: ListView.separated(
-                          scrollDirection: Axis.horizontal,
-                          itemCount: _gallery.length,
-                          separatorBuilder: (_, __) => const SizedBox(width: AppDimens.space2),
-                          itemBuilder: (context, i) => SizedBox(
-                            width: 90,
-                            child: MemberAvatar(
-                              storagePath: _gallery[i].storagePath,
-                              borderRadius: AppDimens.radiusCard,
-                            ),
-                          ),
+                  ),
+                  const SizedBox(height: AppDimens.space3),
+                  Row(
+                    children: [
+                      Expanded(
+                        flex: 3,
+                        child: PrimaryButton(
+                          // `connection` from the v3.1 profile endpoint tells
+                          // us up front whether a request is already pending
+                          // or accepted, so the button doesn't invite a
+                          // duplicate one.
+                          label: _acting
+                              ? 'SENDING...'
+                              : _connection == 'accepted'
+                                  ? 'CONNECTED'
+                                  : _connection == 'pending'
+                                      ? 'REQUEST SENT'
+                                      : 'PRAY & CONNECT',
+                          onPressed: _acting || _blocked || _connection != 'none' ? null : _prayAndConnect,
                         ),
                       ),
-                      const SizedBox(height: AppDimens.space6),
+                      const SizedBox(width: AppDimens.space2),
+                      Expanded(flex: 2, child: SecondaryButton(label: 'SAVE', onPressed: _save)),
+                      const SizedBox(width: AppDimens.space2),
+                      Expanded(flex: 2, child: SecondaryButton(label: 'SHARE', onPressed: _share)),
                     ],
-                    Text('ABOUT', style: AppTextStyles.label(color: AppColors.muted)),
-                    const SizedBox(height: AppDimens.space4),
-                    if (profile.profession != null) ...[
-                      Text('Profession', style: AppTextStyles.bodyBold(color: AppColors.lime)),
-                      const SizedBox(height: AppDimens.space1),
-                      Text(profile.profession!, style: AppTextStyles.body()),
-                      const SizedBox(height: AppDimens.space4),
-                    ],
-                    if (profile.goal != null) ...[
-                      Text('What they are praying for', style: AppTextStyles.bodyBold(color: AppColors.lime)),
-                      const SizedBox(height: AppDimens.space1),
-                      Text(profile.goal!, style: AppTextStyles.body()),
-                    ],
-                    const SizedBox(height: AppDimens.space8),
+                  ),
+                  const SizedBox(height: AppDimens.space6),
+                  Text('About $firstName', style: AppTextStyles.displaySmall().copyWith(fontSize: 19)),
+                  if (about.isNotEmpty) ...[
+                    const SizedBox(height: AppDimens.space2),
+                    Text(about, style: AppTextStyles.body().copyWith(color: AppColors.muted, height: 1.45)),
                   ],
-                ),
+                  const SizedBox(height: AppDimens.space3),
+                  for (final fact in facts) _FactRow(label: fact.$1, value: fact.$2!),
+                  const SizedBox(height: AppDimens.space5),
+                  Text('Gallery', style: AppTextStyles.displaySmall().copyWith(fontSize: 19)),
+                  const SizedBox(height: AppDimens.space3),
+                  _GalleryStrip(photos: _gallery),
+                  const SizedBox(height: AppDimens.space8),
+                ],
               ),
-            ],
-          ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  static const _tileFill = Color(0xFF262D0F);
+  static const _tileLetter = Color(0xFF7A8159);
+}
+
+/// One "Faith ........ Pentecostal · Weekly" row with a hairline under it.
+class _FactRow extends StatelessWidget {
+  const _FactRow({required this.label, required this.value});
+  final String label;
+  final String value;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(vertical: AppDimens.space3),
+      decoration: BoxDecoration(border: Border(top: BorderSide(color: AppColors.cardBorderDark, width: AppDimens.borderWidth))),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(width: 96, child: Text(label, style: AppTextStyles.secondary())),
+          Expanded(child: Text(value, textAlign: TextAlign.right, style: AppTextStyles.body())),
+        ],
+      ),
+    );
+  }
+}
+
+/// Always shows at least three tiles (olive placeholders for empty
+/// slots, as in the design) and scrolls sideways past three.
+class _GalleryStrip extends StatelessWidget {
+  const _GalleryStrip({required this.photos});
+  final List<GalleryPhoto> photos;
+
+  @override
+  Widget build(BuildContext context) {
+    final count = photos.length < 3 ? 3 : photos.length;
+    return SizedBox(
+      height: 84,
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
+        itemCount: count,
+        separatorBuilder: (_, __) => const SizedBox(width: AppDimens.space2),
+        itemBuilder: (context, i) => AspectRatio(
+          aspectRatio: 1.15,
+          child: i < photos.length
+              ? MemberAvatar(storagePath: photos[i].storagePath, borderRadius: AppDimens.radiusCard)
+              : Container(
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF1C2209),
+                    borderRadius: BorderRadius.circular(AppDimens.radiusCard),
+                  ),
+                ),
         ),
       ),
     );

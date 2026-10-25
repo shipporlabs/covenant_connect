@@ -1,5 +1,6 @@
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../models/love_story.dart';
+import '../services/public_api_client.dart';
 import 'profile_repository.dart';
 
 /// Love Stories (v2 guide §13 "Community" section, `love_stories`
@@ -10,9 +11,12 @@ import 'profile_repository.dart';
 /// earlier guess at a `love_story_submissions` staging table that
 /// doesn't exist.
 class LoveStoriesRepository {
-  LoveStoriesRepository({ProfileRepository? profileRepository}) : _profileRepository = profileRepository ?? ProfileRepository();
+  LoveStoriesRepository({ProfileRepository? profileRepository, PublicApiClient? apiClient})
+      : _profileRepository = profileRepository ?? ProfileRepository(),
+        _api = apiClient ?? PublicApiClient();
 
   final ProfileRepository _profileRepository;
+  final PublicApiClient _api;
 
   SupabaseClient get _client => Supabase.instance.client;
 
@@ -20,6 +24,15 @@ class LoveStoriesRepository {
   /// — moderators can also read pending/rejected ones, but the app
   /// doesn't need those here.
   Future<List<LoveStory>> fetchAll() async {
+    // v3.3: `GET /stories` returns published stories with ready-to-use
+    // media URLs. Fall back to the table read if the endpoint isn't there.
+    try {
+      final r = await _api.get('/api/public/mobile/stories');
+      final raw = r['stories'];
+      if (raw is List) {
+        return raw.whereType<Map>().map((m) => LoveStory.fromMap(Map<String, dynamic>.from(m))).toList();
+      }
+    } catch (_) {}
     final rows = await _client.from('love_stories').select().eq('status', 'published').order('created_at', ascending: false);
     return (rows as List).cast<Map<String, dynamic>>().map(LoveStory.fromMap).toList();
   }
@@ -40,5 +53,20 @@ class LoveStoriesRepository {
       'body': story,
       'status': 'pending',
     });
+  }
+
+  /// v3.3 `GET /stories?id=<id>` — one story (published ones, plus the
+  /// member's own pending ones).
+  Future<LoveStory> fetchOne(String id) async {
+    final r = await _api.get('/api/public/mobile/stories', query: {'id': id});
+    final story = r['story'];
+    if (story is Map) return LoveStory.fromMap(Map<String, dynamic>.from(story));
+    throw StateError('Story not found.');
+  }
+
+  /// v3.3 `GET /share?type=story&id=` — the link for the Share button.
+  Future<String> shareUrl(String id) async {
+    final r = await _api.get('/api/public/mobile/share', query: {'type': 'story', 'id': id});
+    return (r['url'] ?? '').toString();
   }
 }

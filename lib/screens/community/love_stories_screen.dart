@@ -135,7 +135,9 @@ class _LoveStoriesScreenState extends State<LoveStoriesScreen> {
                         child: Center(child: Text('No stories published yet.', style: AppTextStyles.secondary())),
                       ),
                     if (featured != null) ...[
-                      ClipRRect(
+                      GestureDetector(
+                        onTap: () => context.push('/community/love-stories/${featured.id}', extra: featured),
+                        child: ClipRRect(
                         borderRadius: BorderRadius.circular(AppDimens.radiusCard),
                         child: SizedBox(
                           height: 180,
@@ -156,6 +158,7 @@ class _LoveStoriesScreenState extends State<LoveStoriesScreen> {
                             ],
                           ),
                         ),
+                      ),
                       ),
                       const SizedBox(height: AppDimens.space4),
                       if (featured.quote != null) Text('"${featured.quote}"', style: AppTextStyles.displaySmall()),
@@ -186,7 +189,10 @@ class _StoryRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
+    return InkWell(
+      onTap: () => context.push('/community/love-stories/${story.id}', extra: story),
+      borderRadius: BorderRadius.circular(AppDimens.radiusCard),
+      child: Container(
       padding: const EdgeInsets.all(AppDimens.space3),
       decoration: BoxDecoration(
         color: AppColors.cardFillDark,
@@ -217,6 +223,7 @@ class _StoryRow extends StatelessWidget {
           Text('READ', style: AppTextStyles.label(color: AppColors.lime)),
         ],
       ),
+    ),
     );
   }
 }

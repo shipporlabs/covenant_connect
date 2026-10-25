@@ -115,6 +115,13 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen> {
     return 0;
   }
 
+  String _greeting() {
+    final h = DateTime.now().hour;
+    if (h < 12) return 'Good morning,';
+    if (h < 17) return 'Good afternoon,';
+    return 'Good evening,';
+  }
+
   Future<void> _prayAndConnect(MatchCard match) async {
     if (match.locked) return;
     setState(() => _busyKeys.add(match.id));
@@ -166,17 +173,9 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen> {
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                Text('Good morning,', style: AppTextStyles.body(color: AppColors.muted)),
+                                Text(_greeting(), style: AppTextStyles.body(color: AppColors.muted)),
                                 Text(_profile?.name ?? 'Friend', style: AppTextStyles.displaySmall()),
                               ],
-                            ),
-                          ),
-                          InkWell(
-                            onTap: () => _load(),
-                            borderRadius: BorderRadius.circular(AppDimens.radiusCard),
-                            child: const Padding(
-                              padding: EdgeInsets.all(AppDimens.space2),
-                              child: Icon(Icons.refresh, color: AppColors.cream, size: 22),
                             ),
                           ),
                           GestureDetector(
@@ -208,18 +207,20 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen> {
                         width: double.infinity,
                         padding: const EdgeInsets.all(AppDimens.space4),
                         decoration: BoxDecoration(
-                          color: AppColors.cardFillDark,
+                          color: AppColors.cardFillActive,
                           borderRadius: BorderRadius.circular(AppDimens.radiusCard),
-                          border: Border.all(color: AppColors.lime, width: AppDimens.borderWidth),
+                          border: Border.all(color: AppColors.lime.withOpacity(0.55), width: AppDimens.borderWidth),
                         ),
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text("TODAY'S PRAYER PROMPT", style: AppTextStyles.label(color: AppColors.lime)),
                             const SizedBox(height: AppDimens.space2),
-                            Text(prompt['verse'] ?? '', style: AppTextStyles.body()),
-                            const SizedBox(height: 2),
-                            Text(prompt['reference'] ?? '', style: AppTextStyles.secondary()),
+                            Text('\u201C${prompt['verse'] ?? ''}\u201D', style: AppTextStyles.body().copyWith(height: 1.35)),
+                            if ((prompt['reference'] ?? '').isNotEmpty) ...[
+                              const SizedBox(height: 4),
+                              Text(prompt['reference']!, style: AppTextStyles.secondary()),
+                            ],
                           ],
                         ),
                       ),
@@ -296,9 +297,9 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen> {
                           width: double.infinity,
                           padding: const EdgeInsets.all(AppDimens.space4),
                           decoration: BoxDecoration(
-                            color: AppColors.cardFillDark,
+                            color: AppColors.cardFillActive,
                             borderRadius: BorderRadius.circular(AppDimens.radiusCard),
-                            border: Border.all(color: AppColors.cardBorderDark, width: AppDimens.borderWidth),
+                            border: Border.all(color: AppColors.lime.withOpacity(0.55), width: AppDimens.borderWidth),
                           ),
                           child: Row(
                             children: [
@@ -310,7 +311,14 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen> {
                                     const SizedBox(height: AppDimens.space2),
                                     Text(_featuredSound!.title, style: AppTextStyles.displaySmall().copyWith(fontSize: 15)),
                                     const SizedBox(height: 2),
-                                    Text(_featuredSound!.duration, style: AppTextStyles.secondary()),
+                                    Text(
+                                      (_featuredSound!.description ?? '').isNotEmpty
+                                          ? _featuredSound!.description!
+                                          : _featuredSound!.duration,
+                                      maxLines: 2,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: AppTextStyles.secondary(),
+                                    ),
                                   ],
                                 ),
                               ),
@@ -336,11 +344,15 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen> {
   }
 }
 
-/// A single match card. **Locked cards** (v3 guide, explicit
-/// instruction): "blur the photo, show only the initial and add an
-/// Upgrade button. Don't allow connecting." — so a locked card renders a
-/// blurred photo with [MatchCard.initial] overlaid, no Pray & Connect /
-/// Save actions, and taps through to Membership instead of the profile.
+/// A single match card, matching the "15-dashboard" design: a square
+/// tile on the left (the photo, or a large serif initial when there is
+/// none), name + age, location, a one-line quote, and two square actions.
+///
+/// **Locked cards** (v3 guide, explicit instruction): "blur the photo,
+/// show only the initial and add an Upgrade button. Don't allow
+/// connecting." — so a locked card shows a blurred tile with
+/// [MatchCard.initial], no Pray & Connect / Save, and taps through to
+/// Membership instead of the profile.
 class _MatchPreviewCard extends StatelessWidget {
   const _MatchPreviewCard({
     required this.match,
@@ -356,91 +368,111 @@ class _MatchPreviewCard extends StatelessWidget {
   final VoidCallback onSave;
   final VoidCallback onTap;
 
+  static const _tileFill = Color(0xFF262D0F);
+  static const _tileLetter = Color(0xFF7A8159);
+
+  String get _initial {
+    if ((match.initial ?? '').isNotEmpty) return match.initial!;
+    final n = (match.fullName ?? '').trim();
+    return n.isEmpty ? '?' : n[0].toUpperCase();
+  }
+
   @override
   Widget build(BuildContext context) {
+    final hasPhoto = (match.photoUrl ?? '').isNotEmpty;
+    final initialTile = Container(
+      color: _tileFill,
+      alignment: Alignment.center,
+      child: Text(_initial, style: AppTextStyles.displayLarge(color: _tileLetter).copyWith(fontSize: 44)),
+    );
+
+    Widget tile;
+    if (match.locked) {
+      tile = Stack(
+        fit: StackFit.expand,
+        children: [
+          if (hasPhoto)
+            ImageFiltered(
+              imageFilter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
+              child: MemberAvatar(storagePath: match.photoUrl, bucket: AppConfig.bucketProfilePhotos),
+            )
+          else
+            initialTile,
+          Container(
+            color: Colors.black.withOpacity(0.35),
+            alignment: Alignment.center,
+            child: Text(_initial, style: AppTextStyles.displaySmall().copyWith(fontSize: 30)),
+          ),
+        ],
+      );
+    } else {
+      tile = hasPhoto ? MemberAvatar(storagePath: match.photoUrl, bucket: AppConfig.bucketProfilePhotos) : initialTile;
+    }
+
     return ClipRRect(
       borderRadius: BorderRadius.circular(AppDimens.radiusCard),
       child: Container(
-        decoration: BoxDecoration(border: Border.all(color: AppColors.cardBorderDark, width: AppDimens.borderWidth)),
+        decoration: BoxDecoration(
+          color: AppColors.cardFillDark,
+          border: Border.all(color: AppColors.cardBorderDark, width: AppDimens.borderWidth),
+          borderRadius: BorderRadius.circular(AppDimens.radiusCard),
+        ),
         child: IntrinsicHeight(
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              SizedBox(
-                width: 96,
-                child: GestureDetector(
-                  onTap: onTap,
-                  child: Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      if (match.locked)
-                        ImageFiltered(
-                          imageFilter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
-                          child: MemberAvatar(storagePath: match.photoUrl, bucket: AppConfig.bucketProfilePhotos),
-                        )
-                      else
-                        MemberAvatar(storagePath: match.photoUrl, bucket: AppConfig.bucketProfilePhotos),
-                      if (match.locked)
-                        Container(
-                          color: Colors.black.withOpacity(0.35),
-                          alignment: Alignment.center,
-                          child: Text(
-                            match.initial ?? '?',
-                            style: AppTextStyles.displaySmall().copyWith(fontSize: 28, color: AppColors.cream),
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
-              ),
+              SizedBox(width: 108, child: GestureDetector(onTap: onTap, child: tile)),
               Expanded(
-                child: Container(
-                  color: AppColors.ink,
-                  padding: const EdgeInsets.all(AppDimens.space4),
+                child: Padding(
+                  padding: const EdgeInsets.all(AppDimens.space3),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       GestureDetector(
                         onTap: onTap,
-                        child: Text(
-                          match.locked
-                              ? '${match.percent ?? '?'}% match'
-                              : '${match.fullName ?? 'Member'}${match.age != null ? ', ${match.age}' : ''}',
-                          style: AppTextStyles.displaySmall().copyWith(fontSize: 15),
+                        behavior: HitTestBehavior.opaque,
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              match.locked
+                                  ? '${match.percent ?? '?'}% match'
+                                  : '${match.fullName ?? 'Member'}${match.age != null ? ', ${match.age}' : ''}',
+                              style: AppTextStyles.displaySmall().copyWith(fontSize: 17),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              match.locked ? 'Upgrade to see who this is' : (match.location ?? ''),
+                              style: AppTextStyles.secondary().copyWith(fontSize: 11.5),
+                            ),
+                            if (!match.locked && match.reasons.isNotEmpty) ...[
+                              const SizedBox(height: AppDimens.space2),
+                              Text(
+                                '\u201C${match.reasons.first}\u201D',
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: AppTextStyles.body().copyWith(fontSize: 12.5, fontStyle: FontStyle.italic, height: 1.3),
+                              ),
+                            ],
+                          ],
                         ),
                       ),
-                      const SizedBox(height: 2),
-                      Text(
-                        match.locked ? 'Upgrade to see who this is' : (match.location ?? ''),
-                        style: AppTextStyles.secondary(),
-                      ),
-                      if (!match.locked && match.reasons.isNotEmpty) ...[
-                        const SizedBox(height: AppDimens.space2),
-                        Text('"${match.reasons.first}"', style: AppTextStyles.body().copyWith(fontStyle: FontStyle.italic)),
-                      ],
                       const SizedBox(height: AppDimens.space3),
                       if (match.locked)
-                        SizedBox(
-                          height: 32,
-                          child: PrimaryButton(label: 'Upgrade', onPressed: onTap),
-                        )
+                        _ActionButton(label: 'UPGRADE', filled: true, onPressed: onTap)
                       else
                         Row(
                           children: [
                             Expanded(
-                              child: SizedBox(
-                                height: 32,
-                                child: PrimaryButton(
-                                  label: busy ? '...' : 'Pray & Connect',
-                                  onPressed: busy ? null : onPrayAndConnect,
-                                ),
+                              flex: 3,
+                              child: _ActionButton(
+                                label: busy ? '...' : 'PRAY & CONNECT',
+                                filled: true,
+                                onPressed: busy ? null : onPrayAndConnect,
                               ),
                             ),
                             const SizedBox(width: AppDimens.space2),
-                            SizedBox(
-                              height: 32,
-                              child: SecondaryButton(label: 'Save', onPressed: onSave, fullWidth: false),
-                            ),
+                            Expanded(flex: 2, child: _ActionButton(label: 'SAVE', onPressed: onSave)),
                           ],
                         ),
                     ],
@@ -448,6 +480,41 @@ class _MatchPreviewCard extends StatelessWidget {
                 ),
               ),
             ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Compact square button used on the match cards: lime fill, or a
+/// hairline outline, in small tracked caps.
+class _ActionButton extends StatelessWidget {
+  const _ActionButton({required this.label, required this.onPressed, this.filled = false});
+
+  final String label;
+  final VoidCallback? onPressed;
+  final bool filled;
+
+  @override
+  Widget build(BuildContext context) {
+    final fg = filled ? AppColors.ink : AppColors.cream;
+    return SizedBox(
+      height: 32,
+      child: Material(
+        color: filled ? (onPressed == null ? AppColors.lime.withOpacity(0.4) : AppColors.lime) : Colors.transparent,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(AppDimens.radiusCard),
+          side: filled ? BorderSide.none : BorderSide(color: AppColors.secondaryButtonBorder),
+        ),
+        child: InkWell(
+          onTap: onPressed,
+          borderRadius: BorderRadius.circular(AppDimens.radiusCard),
+          child: Center(
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text(label, style: AppTextStyles.bodyBold(color: fg).copyWith(fontSize: 10.5, letterSpacing: 0.6)),
+            ),
           ),
         ),
       ),
