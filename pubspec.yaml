@@ -46,6 +46,14 @@ dependencies:
   # Supabase client.
   http: ^1.2.2
 
+  # Photos & intro video (screens 72–75): camera, library multi-select
+  # (`limit:` needs 1.1+) and video capture.
+  image_picker: ^1.1.2
+
+  # Pure-Dart crop + JPEG re-encode for the Adjust photo screen, run in an
+  # isolate (lib/services/photo_processing.dart).
+  image: ^4.2.0
+
 dev_dependencies:
   flutter_test:
     sdk: flutter

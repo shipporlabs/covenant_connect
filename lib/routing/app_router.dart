@@ -18,6 +18,8 @@ import '../screens/events/events_screen.dart';
 import '../screens/events/event_detail_screen.dart';
 import '../screens/events/event_confirmed_screen.dart';
 import '../screens/browse/browse_screen.dart';
+import '../screens/matches/matches_screen.dart';
+import '../screens/settings/photos_screen.dart';
 import '../screens/profile/member_profile_screen.dart';
 import '../screens/chat/chat_list_screen.dart';
 import '../screens/chat/conversation_screen.dart';
@@ -168,12 +170,20 @@ final GoRouter appRouter = GoRouter(
         StatefulShellBranch(
           routes: [
             GoRoute(
+              // v3.4: the Matches tab is the tier-based `GET /matches`
+              // deck; "Browse everyone" (`GET /members`) sits under it.
               path: '/matches',
-              builder: (context, state) => const BrowseScreen(),
+              builder: (context, state) => const MatchesScreen(),
               routes: [
+                GoRoute(path: 'browse', builder: (context, state) => const BrowseScreen()),
                 GoRoute(
                   path: 'member/:id',
-                  builder: (context, state) => MemberProfileScreen(memberId: state.pathParameters['id']!),
+                  builder: (context, state) => MemberProfileScreen(
+                    memberId: state.pathParameters['id']!,
+                    // The deck passes the card's match % so the profile
+                    // can show it (screen 67).
+                    matchPercent: state.extra is int ? state.extra as int : null,
+                  ),
                 ),
               ],
             ),
@@ -296,6 +306,15 @@ final GoRouter appRouter = GoRouter(
       path: '/profile/settings/edit',
       parentNavigatorKey: rootNavigatorKey,
       builder: (context, state) => const EditProfileScreen(),
+    ),
+    // Screens 72–75: your photos & intro video. Root-level like the other
+    // settings pages: it's opened from Settings and Edit profile, which
+    // already sit above the shell, and a shell route pushed from there
+    // would land underneath them.
+    GoRoute(
+      path: '/profile/settings/photos',
+      parentNavigatorKey: rootNavigatorKey,
+      builder: (context, state) => const PhotosScreen(),
     ),
     GoRoute(
       path: '/profile/settings/blocked',

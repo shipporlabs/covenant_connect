@@ -369,6 +369,75 @@ pull-to-refresh via `RefreshIndicator`; added on top of that:
   doing — the manual refresh button and pull-to-refresh gesture still
   report errors directly since those are user-initiated.
 
+## 0h. December 2026 — v3.4 guide (Matches home + Member profile) and the Photos / Edit profile screens
+
+**Matches tab (screens 62–66).** The bottom-nav Matches tab is now the
+tier-based `GET /matches` deck (`lib/screens/matches/matches_screen.dart`).
+"Browse everyone" (`GET /members`) moved to `/matches/browse`, linked from
+the Matches header.
+
+| v3.4 field / rule | Where it's handled |
+| --- | --- |
+| Filters `gender`, `goal`, `age_min`/`age_max`, `denomination`, `location`, `timeline`, `values`, `faith_level`, `verified=true` | `MatchFilters.toQuery()` in `lib/models/match_card.dart`; `values` is sent as one comma-separated param |
+| `seed` keeps the deck stable on refresh | `SpotlightRepository.dailySeed()`: one seed per local day, shared by Home and Matches |
+| `allowed_filters` / `filters_locked` / `filters_applied` | The filter sheet locks what the plan doesn't include (with the plan that unlocks it, from the guide's tier table); ignored filters show a lock on their chip and an upgrade notice naming them |
+| `next_tier` | Every Upgrade button says "Upgrade to Silver/Gold/Platinum" |
+| `summary`, `widened`, `verified_only` | Line under the header; "We widened your matches today"; "Showing verified members only" |
+| `profile_ready: false` | "Complete your profile to see matches" → Edit profile |
+| Locked cards | Blurred photo, initial + percent, Upgrade; tapping never opens the profile |
+| `reveal: null` (Platinum) | No "more matches behind your plan" notice |
+
+**Member profile (screens 67–71).** `member_profile_screen.dart` was
+rebuilt on `GET /profile?id=`: photo carousel with page bars, match % (passed
+from the tapped card via `extra`, or `percent` if the endpoint sends one),
+"Why you match" from `shared_answers`, About / Faith / Relationship,
+values/interests/traits/lifestyle chips with shared ones highlighted,
+photos grid + full-screen viewer, intro video tile, and contact rows that
+show 🔒 with the unlocking plan when the server returns `null`.
+`shared_phone` (new `MemberProfileDetail.sharedPhone`) shows once both
+members agreed. The ⋯ menu has Share (now the native share sheet via
+`share_plus`), Report (`/match-report`) and Block (`/settings/blocked`).
+A 404 shows "Member not available". Message opens `/chats/:id` when
+`can_message` is true.
+
+Not confirmed by the guide and worth checking with the backend team:
+- **`shared_answers` shape.** Read as `{ field: [values] | value | {values: [...]} }`
+  (`MemberProfileDetail.sharedValuesFor` / `whyYouMatch`).
+- **Pray & Connect.** The guide says profile actions use "existing
+  endpoints: Pray & Connect (`/connect`)", but no `/connect` request shape
+  is documented anywhere we have, so the app still inserts into
+  `connection_requests` as before.
+- **Intro video playback** needs `video_player`; the tile shows the video
+  and its length only.
+
+**Photos & intro video (screens 72–75).** New `photos_screen.dart`
+(six-slot grid, tips, source sheet), `adjust_photo_screen.dart` (4:5 crop
+with pinch/drag, live upload %, "Photo uploaded" screen) and
+`lib/repositories/my_media_repository.dart` on the confirmed
+`/settings/media` section: `upload_url` → PUT → `add` / `set_main` /
+`delete`. **The field names inside those actions are guesses**
+(`kind`, `file_name`, `content_type`, `size_bytes`, `storage_path`, `id`,
+responses `upload_url`/`storage_path`/`media`) and every response is read
+defensively; fix them in that one file once confirmed. Photos are cropped
+and re-encoded to JPEG in an isolate (`lib/services/photo_processing.dart`,
+`image` package), capped at 5 MB; videos at 60 s / 50 MB. Route:
+`/profile/settings/photos` (root-level, like the other settings pages, so
+it opens above Settings and Edit profile; this means no bottom nav on that
+screen, unlike the mock). New packages: `image_picker`, `image`; iOS
+camera / photo library / microphone usage strings added to `Info.plist`.
+
+**Edit profile (screens 76–79).** Rebuilt to the new design: label-above
+fields, dropdowns for age / gender / genotype / denomination / faith
+commitment / goal / timeline / love language / marital status, chips for
+core values (max 5) / interests / lifestyle, counters on headline (120)
+and quote (500), and client-side checks ("You must be 18 or older.",
+"Enter a valid email address.") with an "N fields need attention" banner.
+"Not editable here" links to Plan & billing, Verification and Photos.
+Option lists live in `lib/data/profile_options.dart` and are shared with
+the Matches filter sheet; a member's saved value is always kept even when
+it isn't in a list. Still `GET/POST /settings/profile`, sending only
+changed fields.
+
 ## 1. What's wired up
 
 | Area | Files |

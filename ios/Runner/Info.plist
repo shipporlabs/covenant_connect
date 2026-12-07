@@ -66,5 +66,11 @@
 		<string>UIInterfaceOrientationLandscapeLeft</string>
 		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
+	<key>NSCameraUsageDescription</key>
+	<string>Take profile photos and record your intro video.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Choose photos for your profile.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Record sound for your intro video.</string>
 </dict>
 </plist>

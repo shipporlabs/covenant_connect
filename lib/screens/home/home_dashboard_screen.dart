@@ -287,7 +287,7 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen> {
                             busy: _busyKeys.contains(match.id),
                             onPrayAndConnect: () => _prayAndConnect(match),
                             onSave: () => _save(match),
-                            onTap: match.locked ? () => context.push('/profile/membership') : () => context.push('/matches/member/${match.id}'),
+                            onTap: match.locked ? () => context.push('/profile/membership') : () => context.push('/matches/member/${match.id}', extra: match.percent),
                           ),
                           const SizedBox(height: AppDimens.space3),
                         ],
