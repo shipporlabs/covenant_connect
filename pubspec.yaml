@@ -62,9 +62,11 @@ dev_dependencies:
 flutter:
   uses-material-design: true
 
-  assets:
-    - assets/images/
-    - assets/icons/
+  # assets/images and assets/icons (~3.4 MB of 1080px PNGs) aren't
+  # loaded anywhere in lib/, so they're left out of the APK. Re-add only
+  # the files you actually use, e.g.:
+  # assets:
+  #   - assets/images/logo.png
 
   # If you bundle your own font files instead of using google_fonts, drop
   # the .ttf files into assets/fonts/ and uncomment this block (and remove
