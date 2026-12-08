@@ -9,6 +9,15 @@ import '../services/public_api_client.dart';
 /// API guide (`fetchMobileProfile`). Every read/write here goes through
 /// the sanctioned functions/endpoints or the member's own row — never a
 /// raw cross-member query.
+/// `my_profile()` returned nothing: the signed-in account has no
+/// profile row yet (new sign-up that hasn't finished onboarding, or a
+/// different account than the one that was set up).
+class NoProfileRowException implements Exception {
+  const NoProfileRowException();
+  @override
+  String toString() => "Your profile isn't set up yet. Finish the Spotlight questions to get started.";
+}
+
 class ProfileRepository {
   ProfileRepository({PublicApiClient? apiClient}) : _api = apiClient ?? PublicApiClient();
 
@@ -21,7 +30,7 @@ class ProfileRepository {
   Future<Profile> myProfile() async {
     final result = await _client.rpc('my_profile');
     final map = result is List ? (result.isNotEmpty ? result.first : null) : result;
-    if (map == null) throw StateError('No profile row yet — has the member confirmed their email?');
+    if (map == null) throw const NoProfileRowException();
     return Profile.fromMap(Map<String, dynamic>.from(map as Map));
   }
 

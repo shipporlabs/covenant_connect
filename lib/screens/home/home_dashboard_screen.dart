@@ -71,7 +71,9 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen> {
         // v3.3: one call for the profile row, unread/pending counts and
         // Points. Replaces `my_profile()` + the notifications list.
         _homeRepository.fetchHome(),
-        _spotlightRepository.fetchMatches(),
+        _spotlightRepository.fetchMatches().catchError(
+              (_) => const MatchesResult(tier: 'free', profileReady: false, verifiedOnly: false, widened: false, total: 0),
+            ),
         _spotlightRepository.connectUsage(),
         _soundRepository.fetchAll(),
       ]);

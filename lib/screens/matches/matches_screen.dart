@@ -6,6 +6,8 @@ import '../../data/profile_options.dart';
 import '../../models/match_card.dart';
 import '../../repositories/spotlight_repository.dart';
 import '../../services/backend_error.dart';
+import '../../services/public_api_client.dart';
+import '../browse/browse_screen.dart';
 import '../../theme/app_colors.dart';
 import '../../theme/app_dimens.dart';
 import '../../theme/app_text_styles.dart';
@@ -44,6 +46,13 @@ class _MatchesScreenState extends State<MatchesScreen> {
   bool _loading = true;
   bool _failed = false;
 
+  /// `/matches` 404'd with `no_profile`.
+  bool _noProfile = false;
+
+  /// `/matches` 404'd with no error body — the route isn't deployed on
+  /// this backend yet, so the tab shows Browse (`/members`) as before.
+  bool _routeMissing = false;
+
   @override
   void initState() {
     super.initState();
@@ -63,7 +72,18 @@ class _MatchesScreenState extends State<MatchesScreen> {
         setState(() {
           _result = result;
           _failed = false;
+          _noProfile = false;
+          _routeMissing = false;
         });
+      }
+    } on PublicEndpointNotExposedException catch (error) {
+      if (mounted) {
+        setState(() {
+          _noProfile = error.isNoProfile;
+          _routeMissing = !error.isNoProfile && (error.serverError ?? '').isEmpty;
+          if (!_noProfile && !_routeMissing) _failed = _result == null;
+        });
+        if (!_noProfile && !_routeMissing) BackendError.showSnackBar(context, error);
       }
     } catch (error) {
       if (mounted) {
@@ -113,6 +133,7 @@ class _MatchesScreenState extends State<MatchesScreen> {
 
   @override
   Widget build(BuildContext context) {
+    if (_routeMissing) return const BrowseScreen();
     final result = _result;
     return Scaffold(
       backgroundColor: AppColors.inkDeep,
@@ -148,6 +169,14 @@ class _MatchesScreenState extends State<MatchesScreen> {
   }
 
   Widget _buildBody(MatchesResult? result) {
+    if (_noProfile) {
+      return _EmptyState(
+        title: 'Finish setting up your profile',
+        body: 'Answer the Spotlight questions and we can start finding your matches.',
+        actionLabel: 'Start',
+        onAction: () => context.go('/questionnaire'),
+      );
+    }
     if (_loading && result == null) {
       return const Center(child: CircularProgressIndicator(color: AppColors.lime));
     }
