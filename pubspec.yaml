@@ -54,6 +54,10 @@ dependencies:
   # isolate (lib/services/photo_processing.dart).
   image: ^4.2.0
 
+  # "Open mail app" on the Check your inbox screen (already in the lock
+  # file through supabase_flutter).
+  url_launcher: ^6.3.0
+
 dev_dependencies:
   flutter_test:
     sdk: flutter
@@ -62,11 +66,12 @@ dev_dependencies:
 flutter:
   uses-material-design: true
 
-  # assets/images and assets/icons (~3.4 MB of 1080px PNGs) aren't
-  # loaded anywhere in lib/, so they're left out of the APK. Re-add only
-  # the files you actually use, e.g.:
-  # assets:
-  #   - assets/images/logo.png
+  # Only the brand artwork the app actually draws (~55 KB). The rest of
+  # assets/images and assets/icons (~3.4 MB of 1080px PNGs) isn't used in
+  # lib/, so it stays out of the APK.
+  assets:
+    - assets/images/Covenant_Connect_Mark_White.png
+    - assets/images/Covenant_Connect_Wordmark_White.png
 
   # If you bundle your own font files instead of using google_fonts, drop
   # the .ttf files into assets/fonts/ and uncomment this block (and remove

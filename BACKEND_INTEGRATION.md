@@ -369,6 +369,50 @@ pull-to-refresh via `RefreshIndicator`; added on top of that:
   doing — the manual refresh button and pull-to-refresh gesture still
   report errors directly since those are user-initiated.
 
+## 0i. December 2026 — v3.5 accounts, onboarding order, splash
+
+**Why "nothing was saved".** Three things, all fixed:
+1. The Spotlight answers lived only in memory. Confirming the email takes
+   the member to their mail app and the website, and Android often closes
+   the app meanwhile, so the answers were gone by the time they signed in.
+   They're now kept in secure storage (`lib/utils/questionnaire_store.dart`)
+   and written to the profile after the first sign-in
+   (`lib/repositories/onboarding_repository.dart`, via `POST /settings/profile`,
+   only filling fields that are still empty).
+2. Sign-up never sent `full_name`, which v3.5 says the profile is created from.
+3. The app used the PKCE auth flow with an `emailRedirectTo` back into the
+   app. PKCE codes can only be exchanged on the phone that started the
+   request, so the website could never finish confirmation or reset. The
+   app now uses the implicit flow and sends **no** redirect address
+   (v3.5 §1), and the deep-link listener is gone.
+
+**v3.5 checklist:** `is_email_blocked` before sign-up; "You already have an
+account" when sign-up returns no session and empty identities; mapped
+messages for invalid credentials, unconfirmed email (with Resend), weak
+password (422) and rate limits (429); `resend(type: signup)`;
+`resetPasswordForEmail` without `redirectTo`; Reset link sent copy;
+sign-out with local scope.
+
+**Order after the questions:** Create account (10) → Check your inbox (11)
+→ Sign in (12) → Spotlight welcome (13) → Add my photo (Photos, 72) or
+Skip → Home. The router sends a member who signs in with answers still on
+the device to screen 13, which saves them.
+
+**Question 5 — phone number.** New step after location (8 steps total),
+saved as `phone` and `whatsapp`.
+
+**Answer → profile field mapping:** `name`→`full_name`, `gender`
+Woman/Man→Female/Male, `age_bracket`→`age` (middle of the range),
+`location`, `phone`→`phone`+`whatsapp`, `denomination`, `goal`,
+`timeline_goal`→`timeline`. The raw answers also go as sign-up metadata.
+
+**Splash / brand.** `BrandMark` and the new `BrandWordmark` draw the real
+artwork (`assets/images/Covenant_Connect_Mark_White.png` and
+`…Wordmark_White.png`, tinted). Splash follows screens 01→02, Welcome
+follows 03. Android's native launch screen and Android 12+ splash are now
+dark with the lime knot (no white flash), and the launcher icon is the
+knot on black.
+
 ## 0h. December 2026 — v3.4 guide (Matches home + Member profile) and the Photos / Edit profile screens
 
 **Matches tab (screens 62–66).** The bottom-nav Matches tab is now the

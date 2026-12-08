@@ -309,7 +309,9 @@ class _PhotosScreenState extends State<PhotosScreen> {
       body: SafeArea(
         child: Column(
           children: [
-            _TitleBar(title: 'PHOTOS', onBack: () => context.pop()),
+            // Opened with `go` from the Spotlight welcome there's nothing
+            // underneath, so back goes Home.
+            _TitleBar(title: 'PHOTOS', onBack: () => context.canPop() ? context.pop() : context.go('/home')),
             Expanded(
               child: _loading
                   ? const Center(child: CircularProgressIndicator(color: AppColors.lime))

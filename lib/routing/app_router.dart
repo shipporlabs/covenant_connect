@@ -46,6 +46,7 @@ import '../screens/settings/blocked_members_screen.dart';
 import '../screens/settings/edit_profile_screen.dart';
 import '../screens/settings/receipts_screen.dart';
 import '../widgets/app_bottom_nav.dart';
+import '../utils/questionnaire_store.dart';
 
 /// Root navigator key — used by routes that must escape the bottom-nav
 /// shell entirely (splash, onboarding, auth, questionnaire, the
@@ -106,7 +107,11 @@ final GoRouter appRouter = GoRouter(
     if (path == '/splash') return null; // splash decides its own destination
 
     if (!signedIn && !_publicPaths.contains(path)) return '/welcome';
-    if (signedIn && (path == '/welcome' || path == '/sign-in' || path == '/sign-up')) return '/home';
+    if (signedIn && (path == '/welcome' || path == '/sign-in' || path == '/sign-up' || path == '/auth/confirm-pending')) {
+      // First sign-in after the Spotlight questions: the welcome screen
+      // (13) saves the answers to the profile, then offers Add my photo.
+      return PendingSpotlight.hasAnswers ? '/questionnaire/welcome' : '/home';
+    }
     return null;
   },
   routes: [
@@ -115,7 +120,7 @@ final GoRouter appRouter = GoRouter(
     GoRoute(
       path: '/sign-in',
       parentNavigatorKey: rootNavigatorKey,
-      builder: (context, state) => const SignInScreen(),
+      builder: (context, state) => SignInScreen(email: state.extra is String ? state.extra as String : null),
     ),
     GoRoute(
       path: '/sign-up',
@@ -125,7 +130,7 @@ final GoRouter appRouter = GoRouter(
     GoRoute(
       path: '/auth/confirm-pending',
       parentNavigatorKey: rootNavigatorKey,
-      builder: (context, state) => ConfirmPendingScreen(email: state.extra as String?),
+      builder: (context, state) => ConfirmPendingScreen(email: state.extra is String ? state.extra as String : null),
     ),
     GoRoute(
       path: '/auth/forgot-password',
