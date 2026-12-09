@@ -5,6 +5,7 @@ import 'package:go_router/go_router.dart';
 import '../../config/app_config.dart';
 import '../../data/profile_options.dart';
 import '../../models/match_card.dart';
+import '../../models/profile.dart';
 import '../../repositories/spotlight_repository.dart';
 import '../../services/backend_error.dart';
 import '../../services/public_api_client.dart';
@@ -44,10 +45,71 @@ class _MatchesScreenState extends State<MatchesScreen> {
   final Set<String> _sent = {};
   final Set<String> _busy = {};
 
+  // Search (by name, across every member via GET /members?search=).
+  bool _searching = false;
+  final _searchController = TextEditingController();
+  final _searchFocus = FocusNode();
+  Timer? _searchDebounce;
+  int _searchRequest = 0;
+  bool _searchLoading = false;
+  List<Profile> _searchResults = const [];
+
   @override
   void initState() {
     super.initState();
     _load();
+  }
+
+  @override
+  void dispose() {
+    _searchDebounce?.cancel();
+    _searchController.dispose();
+    _searchFocus.dispose();
+    super.dispose();
+  }
+
+  void _openSearch() {
+    setState(() => _searching = true);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _searchFocus.requestFocus());
+  }
+
+  void _closeSearch() {
+    _searchDebounce?.cancel();
+    _searchRequest++;
+    _searchController.clear();
+    _searchFocus.unfocus();
+    setState(() {
+      _searching = false;
+      _searchResults = const [];
+      _searchLoading = false;
+    });
+  }
+
+  void _onSearchChanged(String value) {
+    _searchDebounce?.cancel();
+    final q = value.trim();
+    if (q.length < 2) {
+      _searchRequest++;
+      setState(() {
+        _searchResults = const [];
+        _searchLoading = false;
+      });
+      return;
+    }
+    setState(() => _searchLoading = true);
+    _searchDebounce = Timer(const Duration(milliseconds: 350), () => _runSearch(q));
+  }
+
+  Future<void> _runSearch(String q) async {
+    final id = ++_searchRequest;
+    try {
+      final r = await _repository.fetchMembers(search: q, pageSize: 30);
+      if (mounted && id == _searchRequest) setState(() => _searchResults = r.members);
+    } catch (error) {
+      if (mounted && id == _searchRequest) BackendError.showSnackBar(context, error);
+    } finally {
+      if (mounted && id == _searchRequest) setState(() => _searchLoading = false);
+    }
   }
 
   Future<void> _load({bool showSpinner = true}) async {
@@ -190,19 +252,69 @@ class _MatchesScreenState extends State<MatchesScreen> {
                 child: ListView(
                   padding: const EdgeInsets.fromLTRB(AppDimens.pageMargin, AppDimens.space5, AppDimens.pageMargin, AppDimens.space8),
                   children: [
-                    Text('Your Daily Matches', style: AppTextStyles.displayMedium().copyWith(fontSize: 32)),
-                    const SizedBox(height: AppDimens.space2),
-                    Text(
-                      "Ranked by how closely each member's faith, values and season line up with yours.",
-                      style: AppTextStyles.body(color: AppColors.muted).copyWith(fontSize: 13.5, height: 1.4),
+                    Row(
+                      children: [
+                        Expanded(child: Text('Your Daily Matches', style: AppTextStyles.displayMedium().copyWith(fontSize: 32))),
+                        IconButton(
+                          tooltip: _searching ? 'Close search' : 'Search members',
+                          onPressed: _searching ? _closeSearch : _openSearch,
+                          icon: Icon(_searching ? Icons.close : Icons.search, color: AppColors.cream, size: 28),
+                        ),
+                      ],
                     ),
-                    const SizedBox(height: AppDimens.space5),
-                    ..._body(result),
+                    if (_searching) ...[
+                      const SizedBox(height: AppDimens.space3),
+                      _SearchField(
+                        controller: _searchController,
+                        focusNode: _searchFocus,
+                        onChanged: _onSearchChanged,
+                        onClear: () {
+                          _searchController.clear();
+                          _onSearchChanged('');
+                        },
+                      ),
+                      const SizedBox(height: AppDimens.space4),
+                      ..._searchBody(),
+                    ] else ...[
+                      const SizedBox(height: AppDimens.space2),
+                      Text(
+                        "Ranked by how closely each member's faith, values and season line up with yours.",
+                        style: AppTextStyles.body(color: AppColors.muted).copyWith(fontSize: 13.5, height: 1.4),
+                      ),
+                      const SizedBox(height: AppDimens.space5),
+                      ..._body(result),
+                    ],
                   ],
                 ),
               ),
       ),
     );
+  }
+
+  List<Widget> _searchBody() {
+    final q = _searchController.text.trim();
+    if (q.length < 2) {
+      return [Text('Type at least 2 letters of a name.', style: AppTextStyles.secondary().copyWith(fontSize: 13))];
+    }
+    if (_searchLoading && _searchResults.isEmpty) {
+      return const [
+        Padding(
+          padding: EdgeInsets.only(top: AppDimens.space6),
+          child: Center(child: CircularProgressIndicator(color: AppColors.lime)),
+        ),
+      ];
+    }
+    if (_searchResults.isEmpty) {
+      return [Text('No members found for "$q".', style: AppTextStyles.body(color: AppColors.muted))];
+    }
+    return [
+      Text(
+        '${_searchResults.length} member${_searchResults.length == 1 ? '' : 's'}',
+        style: AppTextStyles.label(color: AppColors.muted),
+      ),
+      const SizedBox(height: AppDimens.space2),
+      for (final m in _searchResults) _SearchResultRow(member: m, onTap: () => context.push('/matches/member/${m.id}')),
+    ];
   }
 
   List<Widget> _body(MatchesResult? result) {
@@ -892,6 +1004,100 @@ class _MatchFiltersScreenState extends State<MatchFiltersScreen> {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _SearchField extends StatelessWidget {
+  const _SearchField({required this.controller, required this.focusNode, required this.onChanged, required this.onClear});
+  final TextEditingController controller;
+  final FocusNode focusNode;
+  final ValueChanged<String> onChanged;
+  final VoidCallback onClear;
+
+  @override
+  Widget build(BuildContext context) {
+    return TextField(
+      controller: controller,
+      focusNode: focusNode,
+      onChanged: onChanged,
+      textInputAction: TextInputAction.search,
+      style: AppTextStyles.body().copyWith(fontSize: 15),
+      cursorColor: AppColors.lime,
+      decoration: InputDecoration(
+        hintText: 'Search members by name',
+        hintStyle: AppTextStyles.body(color: AppColors.muted).copyWith(fontSize: 15),
+        prefixIcon: const Icon(Icons.search, color: AppColors.muted),
+        suffixIcon: ValueListenableBuilder<TextEditingValue>(
+          valueListenable: controller,
+          builder: (context, v, _) => v.text.isEmpty
+              ? const SizedBox.shrink()
+              : IconButton(onPressed: onClear, icon: const Icon(Icons.cancel, color: AppColors.muted, size: 20)),
+        ),
+        filled: true,
+        fillColor: AppColors.cardFillDark,
+        contentPadding: const EdgeInsets.symmetric(vertical: AppDimens.space4),
+        enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.zero, borderSide: BorderSide(color: AppColors.cardBorderDark)),
+        focusedBorder: const OutlineInputBorder(borderRadius: BorderRadius.zero, borderSide: BorderSide(color: AppColors.lime)),
+      ),
+    );
+  }
+}
+
+class _SearchResultRow extends StatelessWidget {
+  const _SearchResultRow({required this.member, required this.onTap});
+  final Profile member;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final name = (member.name ?? 'Member').trim();
+    final sub = [member.location, member.denomination].whereType<String>().where((e) => e.trim().isNotEmpty).join(' · ');
+    return InkWell(
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(vertical: AppDimens.space3),
+        decoration: BoxDecoration(border: Border(bottom: BorderSide(color: AppColors.cardBorderDark))),
+        child: Row(
+          children: [
+            SizedBox(
+              width: 52,
+              height: 52,
+              child: (member.photoUrl ?? '').isNotEmpty
+                  ? MemberAvatar(storagePath: member.photoUrl, bucket: AppConfig.bucketProfilePhotos)
+                  : Container(
+                      color: const Color(0xFF242A10),
+                      alignment: Alignment.center,
+                      child: Text(name.isEmpty ? '?' : name[0].toUpperCase(),
+                          style: AppTextStyles.displaySmall(color: const Color(0xFF6E735C)).copyWith(fontSize: 24)),
+                    ),
+            ),
+            const SizedBox(width: AppDimens.space3),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Flexible(
+                        child: Text('$name${member.age != null ? ', ${member.age}' : ''}',
+                            maxLines: 1, overflow: TextOverflow.ellipsis, style: AppTextStyles.bodyBold().copyWith(fontSize: 15)),
+                      ),
+                      if (member.isVerified) ...[
+                        const SizedBox(width: 6),
+                        const Icon(Icons.check_circle_outline, size: 16, color: AppColors.lime),
+                      ],
+                    ],
+                  ),
+                  if (sub.isNotEmpty)
+                    Text(sub, maxLines: 1, overflow: TextOverflow.ellipsis, style: AppTextStyles.secondary().copyWith(fontSize: 12.5)),
+                ],
+              ),
+            ),
+            const Icon(Icons.chevron_right, color: AppColors.muted),
+          ],
+        ),
       ),
     );
   }
