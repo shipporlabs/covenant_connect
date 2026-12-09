@@ -71,30 +71,26 @@ class _PhotosScreenState extends State<PhotosScreen> {
     }
   }
 
-  /// The photo shown in slot [i] (0 = main), or null for an empty slot.
+  /// The photo shown in slot [i], or null for an empty slot. Slot 0 is
+  /// always the main photo (kept separately by the server, v3.3 §8);
+  /// slots 1–5 are the gallery.
   _Slot? _slot(int i) {
     final media = _media;
     if (media == null) return null;
+    if (i == 0) {
+      final main = media.mainPhotoUrl;
+      if (main == null || main.isEmpty) return null;
+      return _Slot(source: main, bucket: AppConfig.bucketProfilePhotos, isMain: true, pending: media.mainPhotoPending);
+    }
+    final j = i - 1;
     final photos = media.photos;
-    final hasMainItem = photos.isNotEmpty && photos.first.isMain;
-    // Older accounts keep the main photo only on `profiles.photo_url`.
-    if (!hasMainItem && (media.mainPhotoUrl ?? '').isNotEmpty) {
-      if (i == 0) return _Slot(source: media.mainPhotoUrl!, bucket: AppConfig.bucketProfilePhotos, isMain: true);
-      final j = i - 1;
-      return j < photos.length ? _Slot(item: photos[j], source: photos[j].source) : null;
-    }
-    return i < photos.length ? _Slot(item: photos[i], source: photos[i].source, isMain: i == 0) : null;
+    return j < photos.length ? _Slot(item: photos[j], source: photos[j].source, pending: photos[j].pendingReview) : null;
   }
 
-  int get _filledCount {
-    var n = 0;
-    for (var i = 0; i < 6; i++) {
-      if (_slot(i) != null) n++;
-    }
-    return n;
-  }
+  /// Gallery slots left on screen (slots 1–5; the main photo is slot 0).
+  int get _remaining => (5 - (_media?.photos.length ?? 0)).clamp(0, 5).toInt();
 
-  int get _remaining => ((_media?.maxPhotos ?? 6) - _filledCount).clamp(0, 6).toInt();
+  bool get _hasMain => (_media?.mainPhotoUrl ?? '').isNotEmpty;
 
   Future<void> _openSourceSheet({bool forMain = false}) async {
     final choice = await showModalBottomSheet<_Source>(
@@ -119,7 +115,7 @@ class _PhotosScreenState extends State<PhotosScreen> {
   bool _checkRoom() {
     if (_remaining > 0) return true;
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('You already have 6 photos. Remove one to add another.')),
+      const SnackBar(content: Text('Your gallery is full. Remove a photo to add another.')),
     );
     return false;
   }
@@ -172,7 +168,7 @@ class _PhotosScreenState extends State<PhotosScreen> {
           builder: (_) => AdjustPhotoScreen(
             bytes: bytes,
             fileName: file.name,
-            defaultToMain: forMain || _filledCount == 0,
+            defaultToMain: forMain || !_hasMain,
             showSuccess: i == files.length - 1,
             repository: _repository,
           ),
@@ -261,7 +257,7 @@ class _PhotosScreenState extends State<PhotosScreen> {
     try {
       switch (action) {
         case 'main':
-          await _repository.setMainPhoto(item!.id);
+          await _repository.setMainPhoto(item!);
           if (mounted) {
             ScaffoldMessenger.of(context).showSnackBar(
               const SnackBar(content: Text('Main photo updated. It will show once it is approved.')),
@@ -410,7 +406,7 @@ class _PhotosScreenState extends State<PhotosScreen> {
                                   ),
                                 ),
                               const SizedBox(height: AppDimens.space8),
-                              PrimaryButton(label: 'Add photos', onPressed: () => _openSourceSheet(forMain: _filledCount == 0)),
+                              PrimaryButton(label: 'Add photos', onPressed: () => _openSourceSheet(forMain: !_hasMain)),
                               const SizedBox(height: AppDimens.space3),
                               Center(
                                 child: Text('JPG, PNG or HEIC · up to 5 MB each', style: AppTextStyles.secondary()),
@@ -427,11 +423,12 @@ class _PhotosScreenState extends State<PhotosScreen> {
 }
 
 class _Slot {
-  const _Slot({this.item, required this.source, this.bucket = AppConfig.bucketProfileMedia, this.isMain = false});
+  const _Slot({this.item, required this.source, this.bucket = AppConfig.bucketProfileMedia, this.isMain = false, this.pending = false});
   final MyMediaItem? item;
   final String source;
   final String bucket;
   final bool isMain;
+  final bool pending;
 }
 
 /// Centered caps title with a back chevron — shared by screens 72–75.
@@ -555,7 +552,7 @@ class _FilledTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final pending = slot.item?.pendingReview ?? false;
+    final pending = slot.pending;
     return GestureDetector(
       onTap: onTap,
       child: Container(
