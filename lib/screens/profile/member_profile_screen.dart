@@ -4,7 +4,9 @@ import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
 import 'package:share_plus/share_plus.dart';
 import '../../config/app_config.dart';
+import '../../models/intro_exchange.dart';
 import '../../models/member_profile_detail.dart';
+import 'warm_intro_screen.dart';
 import '../../repositories/home_repository.dart';
 import '../../repositories/media_repository.dart';
 import '../../repositories/profile_repository.dart';
@@ -53,10 +55,10 @@ class _MemberProfileScreenState extends State<MemberProfileScreen> {
   bool _unavailable = false;
   String _connection = 'none';
   bool _saved = false;
-  bool _warmIntroAsked = false;
+  WarmIntroRequest? _warmIntro;
   bool _acting = false;
   ConnectUsage _usage = const ConnectUsage();
-  Map<String, dynamic>? _exchange;
+  PhoneExchange? _exchange;
   String? _myProfileId;
   double _offset = 0;
 
@@ -91,7 +93,7 @@ class _MemberProfileScreenState extends State<MemberProfileScreen> {
       setState(() {
         _detail = detail;
         _connection = detail.connection;
-        _exchange = detail.phoneExchange;
+        _exchange = detail.phoneExchange == null ? null : PhoneExchange.fromRpc(detail.phoneExchange);
       });
       unawaited(_loadExtras(detail));
     } on ProfileUnavailableException {
@@ -112,8 +114,8 @@ class _MemberProfileScreenState extends State<MemberProfileScreen> {
       if (mounted) setState(() => _saved = keys.contains(SpotlightRepository.candidateKey(id)));
     } catch (_) {}
     try {
-      final asked = await _spotlight.hasWarmIntro(id);
-      if (mounted) setState(() => _warmIntroAsked = asked);
+      final intro = await _spotlight.latestWarmIntro(id);
+      if (mounted) setState(() => _warmIntro = intro);
     } catch (_) {}
     try {
       final usage = await _spotlight.fetchConnectUsage();
@@ -180,48 +182,79 @@ class _MemberProfileScreenState extends State<MemberProfileScreen> {
     }
   }
 
-  Future<void> _warmIntro() async {
+  /// Seek warm intro → screens 15/16 (v3.7 §3).
+  Future<void> _openWarmIntro() async {
     final detail = _detail;
-    if (detail == null || _warmIntroAsked) return;
-    await _run(() async {
-      try {
-        await _spotlight.requestWarmIntro(detail.profile.id);
-      } on AlreadyRequestedException {
-        // Treat as done.
-      }
-      if (mounted) setState(() => _warmIntroAsked = true);
-    }, success: 'A Journey Advisor will call you soon.');
+    if (detail == null) return;
+    await context.push(
+      '/warm-intro/${detail.profile.id}',
+      extra: WarmIntroArgs(profile: detail.profile, percent: widget.matchPercent ?? detail.percent),
+    );
+    try {
+      final intro = await _spotlight.latestWarmIntro(detail.profile.id);
+      if (mounted) setState(() => _warmIntro = intro);
+    } catch (_) {}
+  }
+
+  void _exchangeError(Object error) {
+    if (mounted) _show(pointsErrorMessage(error, BackendError.messageFor(error)));
+  }
+
+  Future<void> _reloadExchange() async {
+    final detail = _detail;
+    if (detail == null) return;
+    final ex = await _spotlight.phoneExchangeFor(detail.profile.id);
+    if (mounted) setState(() => _exchange = ex);
   }
 
   Future<void> _requestExchange() async {
     final detail = _detail;
     if (detail == null) return;
-    await _run(() async {
+    setState(() => _acting = true);
+    try {
       await _spotlight.requestPhoneExchange(detail.profile.id);
-      final ex = await _spotlight.phoneExchangeFor(detail.profile.id);
-      if (mounted) setState(() => _exchange = ex ?? {'status': 'pending', 'requester_id': _myProfileId});
-    }, success: 'Contact Exchange requested.');
+      if (mounted) _show('Request sent to ${(detail.profile.name ?? 'them').trim().split(' ').first}.');
+      await _reloadExchange();
+    } catch (error) {
+      _exchangeError(error);
+      await _reloadExchange().catchError((_) {});
+    } finally {
+      if (mounted) setState(() => _acting = false);
+    }
   }
 
   Future<void> _respondExchange(bool accept) async {
-    final detail = _detail;
-    final id = _exchange?['id']?.toString();
-    if (detail == null || id == null) return;
-    await _run(() async {
+    final id = _exchange?.id;
+    if (id == null) return;
+    setState(() => _acting = true);
+    try {
       await _spotlight.respondPhoneExchange(id, accept: accept);
-      final ex = await _spotlight.phoneExchangeFor(detail.profile.id);
-      if (mounted) setState(() => _exchange = ex);
+      if (mounted) _show(accept ? 'Numbers exchanged.' : 'Request declined.');
+      await _reloadExchange();
       if (accept) await _load();
-    });
+    } catch (error) {
+      _exchangeError(error);
+      await _reloadExchange().catchError((_) {});
+    } finally {
+      if (mounted) setState(() => _acting = false);
+    }
   }
 
   Future<void> _withdrawExchange() async {
-    final id = _exchange?['id']?.toString();
+    final id = _exchange?.id;
     if (id == null) return;
-    await _run(() async {
+    setState(() => _acting = true);
+    try {
       await _spotlight.revokePhoneExchange(id);
-      if (mounted) setState(() => _exchange = null);
-    });
+      if (mounted) {
+        _show('Number sharing withdrawn.');
+        setState(() => _exchange = null);
+      }
+    } catch (error) {
+      _exchangeError(error);
+    } finally {
+      if (mounted) setState(() => _acting = false);
+    }
   }
 
   Future<void> _share() async {
@@ -833,7 +866,7 @@ class _MemberProfileScreenState extends State<MemberProfileScreen> {
       _exchangeCard(d),
       const SizedBox(height: AppDimens.space4),
       GestureDetector(
-        onTap: _warmIntro,
+        onTap: _openWarmIntro,
         child: Container(
           width: double.infinity,
           padding: const EdgeInsets.all(AppDimens.space5),
@@ -847,7 +880,7 @@ class _MemberProfileScreenState extends State<MemberProfileScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(_warmIntroAsked ? 'Warm intro requested' : 'Seek warm intro',
+                    Text((_warmIntro?.isOpen ?? false) ? 'Warm intro requested · ${_warmIntro!.label}' : 'Seek warm intro',
                         style: AppTextStyles.bodyBold(color: AppColors.lime).copyWith(fontSize: 19)),
                     const SizedBox(height: 4),
                     Text(
@@ -917,23 +950,28 @@ class _MemberProfileScreenState extends State<MemberProfileScreen> {
   /// v3.6 §4.5 Contact Exchange card.
   Widget _exchangeCard(MemberProfileDetail d) {
     final ex = _exchange;
-    final status = ex?['status']?.toString();
-    final askedByMe = ex != null && _myProfileId != null && ex['requester_id']?.toString() == _myProfileId;
-    final theirPhone = (ex?['their_phone'] ?? ex?['their_whatsapp'])?.toString();
+    final status = ex?.status;
+    final askedByMe = ex != null && ex.askedBy(_myProfileId);
+    final theirPhone = ex?.theirPhone ?? ex?.theirWhatsapp;
 
     Widget action;
     if (status == 'accepted') {
-      action = Text(
-        (theirPhone ?? d.sharedPhone ?? '').isNotEmpty ? 'Numbers shared: ${theirPhone ?? d.sharedPhone}' : 'Numbers shared.',
-        style: AppTextStyles.bodyBold(color: AppColors.lime),
-      );
-    } else if (status == 'pending' && askedByMe) {
-      action = Row(
+      action = Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Expanded(child: Text('Waiting for a reply', style: AppTextStyles.body(color: AppColors.muted))),
-          TextButton(onPressed: _acting ? null : _withdrawExchange, child: Text('Withdraw', style: AppTextStyles.body(color: AppColors.muted))),
+          Text(
+            (theirPhone ?? d.sharedPhone ?? '').isNotEmpty ? 'Numbers shared: ${theirPhone ?? d.sharedPhone}' : 'Numbers shared (not on file).',
+            style: AppTextStyles.bodyBold(color: AppColors.lime),
+          ),
+          TextButton(
+            onPressed: _acting ? null : _withdrawExchange,
+            style: TextButton.styleFrom(padding: EdgeInsets.zero),
+            child: Text('Withdraw', style: AppTextStyles.body(color: AppColors.muted)),
+          ),
         ],
       );
+    } else if (status == 'pending' && askedByMe) {
+      action = Text('Waiting for a reply. Your points come back if they decline.', style: AppTextStyles.body(color: AppColors.muted));
     } else if (status == 'pending') {
       action = Row(
         children: [
@@ -953,7 +991,7 @@ class _MemberProfileScreenState extends State<MemberProfileScreen> {
             side: const BorderSide(color: AppColors.lime),
             shape: const RoundedRectangleBorder(),
           ),
-          child: Text('REQUEST CONTACT EXCHANGE', style: AppTextStyles.bodyBold(color: AppColors.lime)),
+          child: Text('REQUEST CONTACT EXCHANGE · 60 PTS', style: AppTextStyles.bodyBold(color: AppColors.lime)),
         ),
       );
     } else {

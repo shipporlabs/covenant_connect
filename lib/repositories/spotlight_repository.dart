@@ -5,6 +5,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../models/match_card.dart';
 import '../models/members_result.dart';
 import '../services/public_api_client.dart';
+import '../models/intro_exchange.dart';
 import 'home_repository.dart';
 import 'profile_repository.dart';
 
@@ -210,26 +211,29 @@ class SpotlightRepository {
   /// member's behalf instead of a direct Pray & Connect.
   /// `warm_intro_requests` keys the other party as `candidate_profile_id`
   /// per §13, not `target_profile_id`.
-  Future<void> requestWarmIntro(String candidateProfileId, {String? note}) async {
+  /// v3.7 §3.2. Returns the new request. 23505 → [AlreadyRequestedException].
+  Future<WarmIntroRequest> requestWarmIntro(String candidateProfileId, {String? note}) async {
     final myProfileId = await _myProfileId();
+    final trimmed = note?.trim() ?? '';
     try {
-      await _client
+      final row = await _client
           .from('warm_intro_requests')
           .insert({
             'requester_profile_id': myProfileId,
             'candidate_profile_id': candidateProfileId,
-            if (note != null) 'note': note,
+            'note': trimmed.isEmpty ? null : trimmed,
           })
           .select('*')
           .single();
+      return WarmIntroRequest.fromMap(Map<String, dynamic>.from(row));
     } on PostgrestException catch (e) {
       if (e.code == '23505') throw const AlreadyRequestedException();
       rethrow;
     }
   }
 
-  /// v3.6 §4.4: is there already a warm intro request for this member?
-  Future<bool> hasWarmIntro(String candidateProfileId) async {
+  /// v3.7 §3.1(a): my latest warm intro request for this member, if any.
+  Future<WarmIntroRequest?> latestWarmIntro(String candidateProfileId) async {
     final myProfileId = await _myProfileId();
     final row = await _client
         .from('warm_intro_requests')
@@ -239,7 +243,47 @@ class SpotlightRepository {
         .order('created_at', ascending: false)
         .limit(1)
         .maybeSingle();
-    return row != null;
+    return row == null ? null : WarmIntroRequest.fromMap(Map<String, dynamic>.from(row));
+  }
+
+  /// True while an open (not closed/declined) request exists.
+  Future<bool> hasWarmIntro(String candidateProfileId) async =>
+      (await latestWarmIntro(candidateProfileId))?.isOpen ?? false;
+
+  // --- Covenant Points (v3.7 §5) ---
+
+  /// `rpc('my_credit_wallet')` → `[{ total, ... }]`.
+  Future<int> myPoints() async {
+    final raw = await _client.rpc('my_credit_wallet');
+    final row = raw is List ? (raw.isNotEmpty ? raw.first : null) : raw;
+    return row is Map ? ((row['total'] as num?)?.toInt() ?? 0) : 0;
+  }
+
+  Future<List<Boost>> myBoosts() async {
+    final raw = await _client.rpc('my_boosts');
+    if (raw is! List) return const [];
+    return raw.whereType<Map>().map((m) => Boost.fromMap(Map<String, dynamic>.from(m))).toList();
+  }
+
+  /// v3.7 §3.3: `buy_boost(_kind: 'intro_priority')` — 100 Points, 14 days.
+  Future<void> buyBoost(String kind) async {
+    await _client.rpc('buy_boost', params: {'_kind': kind});
+  }
+
+  /// v3.7 §2.3: everyone I've sent a request to or received one from,
+  /// keyed by their profile id → status (pending/accepted/declined).
+  Future<Map<String, String>> myConnectionStates() async {
+    final me = await _myProfileId();
+    final rows = await _client
+        .from('connection_requests')
+        .select('addressee_id, requester_id, status')
+        .or('requester_id.eq.$me,addressee_id.eq.$me');
+    final out = <String, String>{};
+    for (final r in (rows as List).whereType<Map>()) {
+      final other = r['requester_id']?.toString() == me ? r['addressee_id']?.toString() : r['requester_id']?.toString();
+      if (other != null) out[other] = (r['status'] ?? 'pending').toString();
+    }
+    return out;
   }
 
   /// v3.6 §4.3 Save. A duplicate (23505) counts as already saved.
@@ -266,18 +310,17 @@ class SpotlightRepository {
 
   // --- Contact Exchange (v3.6 §4.5) ---
 
-  Future<Map<String, dynamic>?> phoneExchangeFor(String partnerId) async {
-    final raw = await _client.rpc('phone_exchange_for', params: {'_partner_id': partnerId});
-    final row = raw is List ? (raw.isNotEmpty ? raw.first : null) : raw;
-    return row is Map ? Map<String, dynamic>.from(row) : null;
-  }
+  Future<PhoneExchange?> phoneExchangeFor(String partnerId) async =>
+      PhoneExchange.fromRpc(await _client.rpc('phone_exchange_for', params: {'_partner_id': partnerId}));
 
   Future<void> requestPhoneExchange(String partnerId) async {
     await _client.rpc('request_phone_exchange', params: {'_partner_id': partnerId});
   }
 
-  Future<void> respondPhoneExchange(String exchangeId, {required bool accept}) async {
-    await _client.rpc('respond_phone_exchange', params: {'_id': exchangeId, '_accept': accept});
+  /// Returns "accepted" or "declined".
+  Future<String> respondPhoneExchange(String exchangeId, {required bool accept}) async {
+    final r = await _client.rpc('respond_phone_exchange', params: {'_id': exchangeId, '_accept': accept});
+    return (r ?? (accept ? 'accepted' : 'declined')).toString();
   }
 
   Future<void> revokePhoneExchange(String exchangeId) async {
@@ -376,4 +419,12 @@ class AlreadyRequestedException implements Exception {
   const AlreadyRequestedException();
   @override
   String toString() => 'You already have an open warm intro request for this member.';
+}
+
+/// v3.7 §3.3 / §4.2: the server's "not enough credits" message, in the
+/// app's words.
+String pointsErrorMessage(Object error, String fallback) {
+  final m = error.toString();
+  if (m.contains('enough credits')) return 'You do not have enough Covenant Points. Top up to continue.';
+  return fallback;
 }

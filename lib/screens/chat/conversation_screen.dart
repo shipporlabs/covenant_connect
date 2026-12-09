@@ -4,6 +4,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../config/app_config.dart';
 import '../../models/chat_message.dart';
 import '../../models/profile.dart';
+import '../../repositories/home_repository.dart';
 import '../../repositories/messaging_repository.dart';
 import '../../repositories/profile_repository.dart';
 import '../../services/backend_error.dart';
@@ -11,6 +12,7 @@ import '../../theme/app_colors.dart';
 import '../../theme/app_dimens.dart';
 import '../../theme/app_text_styles.dart';
 import '../../widgets/member_avatar.dart';
+import '../../widgets/number_exchange_strip.dart';
 
 /// A single conversation, matching image 7: no bottom nav (the message
 /// input bar takes its place), no bubble fills — partner messages sit
@@ -48,6 +50,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
   MessageSuggestions? _suggestions;
   bool _loading = true;
   bool _sending = false;
+  final _exchangeKey = GlobalKey<NumberExchangeStripState>();
 
   @override
   void initState() {
@@ -65,7 +68,8 @@ class _ConversationScreenState extends State<ConversationScreen> {
   Future<void> _load() async {
     setState(() => _loading = true);
     try {
-      final myProfileId = (await _profileRepository.myProfile()).id;
+      // v3.6: my profile id is me.id from GET /home.
+      final myProfileId = (await HomeRepository().me()).me.id;
       final otherProfileId = widget.otherProfileId;
 
       final otherProfile = await _profileRepository.profileDetails(otherProfileId);
@@ -122,7 +126,17 @@ class _ConversationScreenState extends State<ConversationScreen> {
       // confirmed server rejection (phone_detected, not_connected,
       // blocked, suspended, empty) — the guide's own `message` is what
       // PublicApiException.toString() returns, so just show it.
-      if (mounted) BackendError.showSnackBar(context, error);
+      if (!mounted) return;
+      final m = error.toString().toLowerCase();
+      if (error is PhoneNumberBlockedException || m.contains('phone_detected') || m.contains("phone numbers can't be shared")) {
+        // v3.7 §4.6: point the member at the number exchange strip.
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text("Phone numbers can't be shared in chat. Use the number exchange at the top of this chat."),
+        ));
+        _exchangeKey.currentState?.reload();
+      } else {
+        BackendError.showSnackBar(context, error);
+      }
     } finally {
       if (mounted) setState(() => _sending = false);
     }
@@ -204,6 +218,14 @@ class _ConversationScreenState extends State<ConversationScreen> {
                 ],
               ),
             ),
+            // v3.7 screens 17–20: only once the two are connected.
+            if (_canMessage && profile != null)
+              NumberExchangeStrip(
+                key: _exchangeKey,
+                partnerId: widget.otherProfileId,
+                partnerName: profile.name ?? 'them',
+                myProfileId: _myProfileId,
+              ),
             Expanded(
               child: _messages.isEmpty
                   ? Center(

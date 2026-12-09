@@ -59,6 +59,7 @@ class Profile {
     this.soundSignature,
     this.soundMood,
     this.sharedPhone,
+    this.isTeam = false,
   });
 
   final String id;
@@ -135,6 +136,9 @@ class Profile {
   /// accepted.
   final String? sharedPhone;
 
+  /// v3.7: staff and advisors appear in Browse all with a "Team" badge.
+  final bool isTeam;
+
   factory Profile.fromMap(Map<String, dynamic> map) {
     List<String> asStringList(dynamic value) {
       if (value == null) return const [];
@@ -186,6 +190,7 @@ class Profile {
       soundSignature: map['sound_signature'] as String?,
       soundMood: map['sound_mood'] as String?,
       sharedPhone: map['shared_phone'] is String ? map['shared_phone'] as String : null,
+      isTeam: map['is_staff'] == true || map['is_advisor'] == true,
     );
   }
 

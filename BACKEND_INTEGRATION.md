@@ -369,6 +369,36 @@ pull-to-refresh via `RefreshIndicator`; added on top of that:
   doing — the manual refresh button and pull-to-refresh gesture still
   report errors directly since those are user-initiated.
 
+## 0k. December 2026 — v3.7 Matches ↔ Browse all, warm intro, number exchange
+
+- **Home** shows two of today's matches; "See all" opens the Matches tab
+  on Browse all (`/matches?view=browse`).
+- **Matches tab (12–14):** a Today's matches | Browse all switch (app
+  only; both lists kept in memory via an `IndexedStack`). The end-of-list
+  card follows the last match ("You've seen all N for today", Browse all
+  members, Shuffle a new set, upgrade line when `next_tier` is set).
+  **Browse all** (`lib/screens/matches/browse_all_view.dart`): `GET /members`
+  newest first, paged on scroll, opposite gender by default, Team badge
+  (`is_staff`/`is_advisor`), heart = Save, `ignored_filters` shown with a
+  lock and Upgrade. Search "by name, city or church" sends `search`,
+  `location` and `denomination` in parallel and merges the results.
+- **Warm intro (15–16):** `/warm-intro/:id` (`warm_intro_screen.dart`).
+  Loads the latest request, `my_boosts` and `my_credit_wallet` together;
+  an open request shows the progress (Requested → In review → Call booked
+  → Introduced, Priority badge); otherwise the form with an optional
+  note. "Jump the advisor queue" = `buy_boost('intro_priority')`, 100
+  Points, or "Top up" under 100. The profile's card reads "Warm intro
+  requested · {label}" while a request is open.
+- **Number exchange in chat (17–20):** `lib/widgets/number_exchange_strip.dart`
+  at the top of a conversation once the two are connected. Request (60
+  Points, "Top up" under 60), waiting, Accept/Decline, then the number
+  with Call (`tel:`), WhatsApp (`wa.me`) and Withdraw — shown in chat for
+  48 hours after `responded_at`. Reloads on open, after each action and
+  every 30 s. A message refused with `phone_detected` points the member
+  to the strip. The same states are on the member profile's Contact card.
+- **"Top up"** opens Membership for now; point it at the Points screen
+  once that exists.
+
 ## 0j. December 2026 — v3.6 Home (Daily Spark), Daily Matches, Member profile; photo upload format
 
 **Photo upload "Invalid body".** `/settings/media` now follows the v3.3

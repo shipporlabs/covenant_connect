@@ -5,7 +5,6 @@ import 'package:go_router/go_router.dart';
 import '../../config/app_config.dart';
 import '../../data/profile_options.dart';
 import '../../models/match_card.dart';
-import '../../models/profile.dart';
 import '../../repositories/spotlight_repository.dart';
 import '../../services/backend_error.dart';
 import '../../services/public_api_client.dart';
@@ -15,6 +14,7 @@ import '../../theme/app_text_styles.dart';
 import '../../widgets/app_button.dart';
 import '../../widgets/member_avatar.dart';
 import '../browse/browse_screen.dart';
+import 'browse_all_view.dart';
 
 /// "Your Daily Matches" — dashboard screen 06 (mobile API v3.6 §3).
 ///
@@ -25,7 +25,11 @@ import '../browse/browse_screen.dart';
 /// up to three "Why you match" lines, Pray & Connect and View full
 /// profile. Locked cards are blurred with "Upgrade to unlock".
 class MatchesScreen extends StatefulWidget {
-  const MatchesScreen({super.key});
+  const MatchesScreen({super.key, this.browse = false});
+
+  /// Open on the "Browse all" side (Home's "See all" uses
+  /// `/matches?view=browse`).
+  final bool browse;
 
   @override
   State<MatchesScreen> createState() => _MatchesScreenState();
@@ -45,14 +49,9 @@ class _MatchesScreenState extends State<MatchesScreen> {
   final Set<String> _sent = {};
   final Set<String> _busy = {};
 
-  // Search (by name, across every member via GET /members?search=).
-  bool _searching = false;
-  final _searchController = TextEditingController();
-  final _searchFocus = FocusNode();
-  Timer? _searchDebounce;
-  int _searchRequest = 0;
-  bool _searchLoading = false;
-  List<Profile> _searchResults = const [];
+  /// v3.7: Today's matches (false) or Browse all (true). App-only; both
+  /// lists stay in memory when flipping.
+  late bool _browse = widget.browse;
 
   @override
   void initState() {
@@ -61,55 +60,9 @@ class _MatchesScreenState extends State<MatchesScreen> {
   }
 
   @override
-  void dispose() {
-    _searchDebounce?.cancel();
-    _searchController.dispose();
-    _searchFocus.dispose();
-    super.dispose();
-  }
-
-  void _openSearch() {
-    setState(() => _searching = true);
-    WidgetsBinding.instance.addPostFrameCallback((_) => _searchFocus.requestFocus());
-  }
-
-  void _closeSearch() {
-    _searchDebounce?.cancel();
-    _searchRequest++;
-    _searchController.clear();
-    _searchFocus.unfocus();
-    setState(() {
-      _searching = false;
-      _searchResults = const [];
-      _searchLoading = false;
-    });
-  }
-
-  void _onSearchChanged(String value) {
-    _searchDebounce?.cancel();
-    final q = value.trim();
-    if (q.length < 2) {
-      _searchRequest++;
-      setState(() {
-        _searchResults = const [];
-        _searchLoading = false;
-      });
-      return;
-    }
-    setState(() => _searchLoading = true);
-    _searchDebounce = Timer(const Duration(milliseconds: 350), () => _runSearch(q));
-  }
-
-  Future<void> _runSearch(String q) async {
-    final id = ++_searchRequest;
-    try {
-      final r = await _repository.fetchMembers(search: q, pageSize: 30);
-      if (mounted && id == _searchRequest) setState(() => _searchResults = r.members);
-    } catch (error) {
-      if (mounted && id == _searchRequest) BackendError.showSnackBar(context, error);
-    } finally {
-      if (mounted && id == _searchRequest) setState(() => _searchLoading = false);
-    }
+  void didUpdateWidget(covariant MatchesScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.browse != oldWidget.browse) _browse = widget.browse;
   }
 
   Future<void> _load({bool showSpinner = true}) async {
@@ -244,77 +197,49 @@ class _MatchesScreenState extends State<MatchesScreen> {
     return Scaffold(
       backgroundColor: AppColors.inkDeep,
       body: SafeArea(
-        child: _loading && result == null
-            ? const Center(child: CircularProgressIndicator(color: AppColors.lime))
-            : RefreshIndicator(
-                color: AppColors.lime,
-                onRefresh: () => _load(showSpinner: false),
-                child: ListView(
-                  padding: const EdgeInsets.fromLTRB(AppDimens.pageMargin, AppDimens.space5, AppDimens.pageMargin, AppDimens.space8),
-                  children: [
-                    Row(
-                      children: [
-                        Expanded(child: Text('Your Daily Matches', style: AppTextStyles.displayMedium().copyWith(fontSize: 32))),
-                        IconButton(
-                          tooltip: _searching ? 'Close search' : 'Search members',
-                          onPressed: _searching ? _closeSearch : _openSearch,
-                          icon: Icon(_searching ? Icons.close : Icons.search, color: AppColors.cream, size: 28),
-                        ),
-                      ],
-                    ),
-                    if (_searching) ...[
-                      const SizedBox(height: AppDimens.space3),
-                      _SearchField(
-                        controller: _searchController,
-                        focusNode: _searchFocus,
-                        onChanged: _onSearchChanged,
-                        onClear: () {
-                          _searchController.clear();
-                          _onSearchChanged('');
-                        },
-                      ),
-                      const SizedBox(height: AppDimens.space4),
-                      ..._searchBody(),
-                    ] else ...[
-                      const SizedBox(height: AppDimens.space2),
-                      Text(
-                        "Ranked by how closely each member's faith, values and season line up with yours.",
-                        style: AppTextStyles.body(color: AppColors.muted).copyWith(fontSize: 13.5, height: 1.4),
-                      ),
-                      const SizedBox(height: AppDimens.space5),
-                      ..._body(result),
-                    ],
-                  ],
-                ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(AppDimens.pageMargin, AppDimens.space5, AppDimens.pageMargin, 0),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('Matches', style: AppTextStyles.displayMedium().copyWith(fontSize: 34)),
+                  const SizedBox(height: AppDimens.space4),
+                  _Switch(browse: _browse, onChanged: (b) => setState(() => _browse = b)),
+                ],
               ),
+            ),
+            Expanded(
+              child: IndexedStack(
+                index: _browse ? 1 : 0,
+                children: [
+                  _loading && result == null
+                      ? const Center(child: CircularProgressIndicator(color: AppColors.lime))
+                      : RefreshIndicator(
+                          color: AppColors.lime,
+                          onRefresh: () => _load(showSpinner: false),
+                          child: ListView(
+                            padding: const EdgeInsets.fromLTRB(AppDimens.pageMargin, AppDimens.space3, AppDimens.pageMargin, AppDimens.space8),
+                            children: [
+                              Text(
+                                "Ranked by how closely each member's faith, values and season line up with yours.",
+                                style: AppTextStyles.body(color: AppColors.muted).copyWith(fontSize: 13.5, height: 1.4),
+                              ),
+                              const SizedBox(height: AppDimens.space4),
+                              ..._body(result),
+                            ],
+                          ),
+                        ),
+                  const BrowseAllView(),
+                ],
+              ),
+            ),
+          ],
+        ),
       ),
     );
-  }
-
-  List<Widget> _searchBody() {
-    final q = _searchController.text.trim();
-    if (q.length < 2) {
-      return [Text('Type at least 2 letters of a name.', style: AppTextStyles.secondary().copyWith(fontSize: 13))];
-    }
-    if (_searchLoading && _searchResults.isEmpty) {
-      return const [
-        Padding(
-          padding: EdgeInsets.only(top: AppDimens.space6),
-          child: Center(child: CircularProgressIndicator(color: AppColors.lime)),
-        ),
-      ];
-    }
-    if (_searchResults.isEmpty) {
-      return [Text('No members found for "$q".', style: AppTextStyles.body(color: AppColors.muted))];
-    }
-    return [
-      Text(
-        '${_searchResults.length} member${_searchResults.length == 1 ? '' : 's'}',
-        style: AppTextStyles.label(color: AppColors.muted),
-      ),
-      const SizedBox(height: AppDimens.space2),
-      for (final m in _searchResults) _SearchResultRow(member: m, onTap: () => context.push('/matches/member/${m.id}')),
-    ];
   }
 
   List<Widget> _body(MatchesResult? result) {
@@ -457,17 +382,16 @@ class _MatchesScreenState extends State<MatchesScreen> {
           ),
           const SizedBox(height: AppDimens.space4),
         ],
-      if ((result.summary ?? '').isNotEmpty)
-        Padding(
-          padding: const EdgeInsets.only(top: AppDimens.space2),
-          child: Text(result.summary!, textAlign: TextAlign.center, style: AppTextStyles.secondary().copyWith(fontSize: 11.5)),
+      if (result.profileReady && result.matches.isNotEmpty) ...[
+        _EndOfList(
+          result: result,
+          onBrowse: () => setState(() => _browse = true),
+          onShuffle: _newSet,
+          onUpgrade: _upgrade,
         ),
-      Center(
-        child: TextButton(
-          onPressed: () => context.push('/matches/browse'),
-          child: Text('Browse everyone', style: AppTextStyles.bodyBold(color: AppColors.lime)),
-        ),
-      ),
+        const SizedBox(height: AppDimens.space4),
+        Center(child: Text('Your daily list refreshes every day.', style: AppTextStyles.secondary().copyWith(fontSize: 12.5))),
+      ],
     ];
   }
 }
@@ -1009,95 +933,80 @@ class _MatchFiltersScreenState extends State<MatchFiltersScreen> {
   }
 }
 
-class _SearchField extends StatelessWidget {
-  const _SearchField({required this.controller, required this.focusNode, required this.onChanged, required this.onClear});
-  final TextEditingController controller;
-  final FocusNode focusNode;
-  final ValueChanged<String> onChanged;
-  final VoidCallback onClear;
+/// TODAY'S MATCHES | BROWSE ALL.
+class _Switch extends StatelessWidget {
+  const _Switch({required this.browse, required this.onChanged});
+  final bool browse;
+  final ValueChanged<bool> onChanged;
 
   @override
   Widget build(BuildContext context) {
-    return TextField(
-      controller: controller,
-      focusNode: focusNode,
-      onChanged: onChanged,
-      textInputAction: TextInputAction.search,
-      style: AppTextStyles.body().copyWith(fontSize: 15),
-      cursorColor: AppColors.lime,
-      decoration: InputDecoration(
-        hintText: 'Search members by name',
-        hintStyle: AppTextStyles.body(color: AppColors.muted).copyWith(fontSize: 15),
-        prefixIcon: const Icon(Icons.search, color: AppColors.muted),
-        suffixIcon: ValueListenableBuilder<TextEditingValue>(
-          valueListenable: controller,
-          builder: (context, v, _) => v.text.isEmpty
-              ? const SizedBox.shrink()
-              : IconButton(onPressed: onClear, icon: const Icon(Icons.cancel, color: AppColors.muted, size: 20)),
-        ),
-        filled: true,
-        fillColor: AppColors.cardFillDark,
-        contentPadding: const EdgeInsets.symmetric(vertical: AppDimens.space4),
-        enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.zero, borderSide: BorderSide(color: AppColors.cardBorderDark)),
-        focusedBorder: const OutlineInputBorder(borderRadius: BorderRadius.zero, borderSide: BorderSide(color: AppColors.lime)),
-      ),
+    Widget side(String label, bool on, VoidCallback onTap) => Expanded(
+          child: GestureDetector(
+            onTap: onTap,
+            child: Container(
+              height: 48,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: on ? AppColors.lime : null,
+                border: Border.all(color: on ? AppColors.lime : AppColors.cream.withOpacity(0.3)),
+              ),
+              child: Text(label, style: AppTextStyles.bodyBold(color: on ? AppColors.lightForeground : AppColors.cream).copyWith(fontSize: 13.5)),
+            ),
+          ),
+        );
+    return Row(
+      children: [
+        side("TODAY'S MATCHES", !browse, () => onChanged(false)),
+        side('BROWSE ALL', browse, () => onChanged(true)),
+      ],
     );
   }
 }
 
-class _SearchResultRow extends StatelessWidget {
-  const _SearchResultRow({required this.member, required this.onTap});
-  final Profile member;
-  final VoidCallback onTap;
+/// Screen 13 — the card after the last match (v3.7 §2.1).
+class _EndOfList extends StatelessWidget {
+  const _EndOfList({required this.result, required this.onBrowse, required this.onShuffle, required this.onUpgrade});
+  final MatchesResult result;
+  final VoidCallback onBrowse;
+  final VoidCallback onShuffle;
+  final VoidCallback onUpgrade;
 
   @override
   Widget build(BuildContext context) {
-    final name = (member.name ?? 'Member').trim();
-    final sub = [member.location, member.denomination].whereType<String>().where((e) => e.trim().isNotEmpty).join(' · ');
-    return InkWell(
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.symmetric(vertical: AppDimens.space3),
-        decoration: BoxDecoration(border: Border(bottom: BorderSide(color: AppColors.cardBorderDark))),
-        child: Row(
-          children: [
-            SizedBox(
-              width: 52,
-              height: 52,
-              child: (member.photoUrl ?? '').isNotEmpty
-                  ? MemberAvatar(storagePath: member.photoUrl, bucket: AppConfig.bucketProfilePhotos)
-                  : Container(
-                      color: const Color(0xFF242A10),
-                      alignment: Alignment.center,
-                      child: Text(name.isEmpty ? '?' : name[0].toUpperCase(),
-                          style: AppTextStyles.displaySmall(color: const Color(0xFF6E735C)).copyWith(fontSize: 24)),
-                    ),
-            ),
-            const SizedBox(width: AppDimens.space3),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Flexible(
-                        child: Text('$name${member.age != null ? ', ${member.age}' : ''}',
-                            maxLines: 1, overflow: TextOverflow.ellipsis, style: AppTextStyles.bodyBold().copyWith(fontSize: 15)),
-                      ),
-                      if (member.isVerified) ...[
-                        const SizedBox(width: 6),
-                        const Icon(Icons.check_circle_outline, size: 16, color: AppColors.lime),
-                      ],
-                    ],
-                  ),
-                  if (sub.isNotEmpty)
-                    Text(sub, maxLines: 1, overflow: TextOverflow.ellipsis, style: AppTextStyles.secondary().copyWith(fontSize: 12.5)),
-                ],
+    final n = result.revealed > 0 ? result.revealed : result.matches.where((m) => !m.locked).length;
+    final title = result.isPlatinum || n == 0 ? "You've seen all of today's matches" : "You've seen all $n for today";
+    return Container(
+      padding: const EdgeInsets.all(AppDimens.space5),
+      decoration: BoxDecoration(color: const Color(0xFF15190A), border: Border.all(color: AppColors.lime.withOpacity(0.35))),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text("END OF TODAY'S LIST", style: AppTextStyles.label(color: AppColors.lime)),
+          const SizedBox(height: AppDimens.space3),
+          Text(title, style: AppTextStyles.displaySmall().copyWith(fontSize: 26, height: 1.15)),
+          const SizedBox(height: AppDimens.space3),
+          Text(
+            'Your list refreshes tomorrow. Until then, every member is open to you — search by name, city or church.',
+            style: AppTextStyles.body(color: AppColors.cream.withOpacity(0.85)).copyWith(fontSize: 14.5, height: 1.5),
+          ),
+          const SizedBox(height: AppDimens.space5),
+          PrimaryButton(label: 'BROWSE ALL MEMBERS', onPressed: onBrowse),
+          const SizedBox(height: AppDimens.space2),
+          SecondaryButton(label: 'SHUFFLE A NEW SET', onPressed: onShuffle),
+          if (result.nextTier != null) ...[
+            const SizedBox(height: AppDimens.space3),
+            Center(
+              child: TextButton(
+                onPressed: onUpgrade,
+                child: Text(
+                  'Want more each day? Upgrade to ${tierDisplayName(result.nextTier)}',
+                  style: AppTextStyles.body(color: AppColors.lime).copyWith(fontSize: 13.5),
+                ),
               ),
             ),
-            const Icon(Icons.chevron_right, color: AppColors.muted),
           ],
-        ),
+        ],
       ),
     );
   }

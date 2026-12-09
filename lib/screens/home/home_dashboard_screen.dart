@@ -90,6 +90,15 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen> {
         }
         if (sounds != null) _featuredSound = sounds.isNotEmpty ? sounds.first : null;
       });
+      // Show SAVED on matches already saved (v3.7 §2.3).
+      final keys = await _spotlightRepository.savedKeys().catchError((_) => <String>{});
+      if (mounted) {
+        setState(() {
+          for (final m in _matches) {
+            if (keys.contains(SpotlightRepository.candidateKey(m.id))) _saved.add(m.id);
+          }
+        });
+      }
     } on HomeNoProfileException {
       if (mounted) setState(() => _noProfile = true);
     } catch (error) {
@@ -168,7 +177,8 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen> {
                           children: [
                             Expanded(child: Text("Today's matches", style: AppTextStyles.displaySmall().copyWith(fontSize: 24))),
                             GestureDetector(
-                              onTap: () => context.go('/matches'),
+                              // "See all" opens Browse all (every member + search).
+                              onTap: () => context.go('/matches?view=browse'),
                               child: Text('See all', style: AppTextStyles.bodyBold(color: AppColors.lime).copyWith(fontSize: 14)),
                             ),
                           ],
@@ -179,16 +189,20 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen> {
                         else if (_matches.isEmpty)
                           const _Note(text: 'Your matches for today are on their way.')
                         else
-                          _MatchStrip(
-                            match: _matches.first,
-                            sent: _sent.contains(_matches.first.id),
-                            saved: _saved.contains(_matches.first.id),
-                            busy: _busy.contains(_matches.first.id),
-                            limitReached: _usage.exhausted,
-                            onOpen: () => context.push('/matches/member/${_matches.first.id}', extra: _matches.first.percent),
-                            onConnect: () => _prayAndConnect(_matches.first),
-                            onSave: () => _toggleSave(_matches.first),
-                          ),
+                          // Two of today's matches; the Matches tab has the rest.
+                          for (final m in _matches.take(2)) ...[
+                            _MatchStrip(
+                              match: m,
+                              sent: _sent.contains(m.id),
+                              saved: _saved.contains(m.id),
+                              busy: _busy.contains(m.id),
+                              limitReached: _usage.exhausted,
+                              onOpen: () => context.push('/matches/member/${m.id}', extra: m.percent),
+                              onConnect: () => _prayAndConnect(m),
+                              onSave: () => _toggleSave(m),
+                            ),
+                            const SizedBox(height: AppDimens.space3),
+                          ],
                         if (_featuredSound != null) ...[
                           const SizedBox(height: AppDimens.space4),
                           _SoundCard(sound: _featuredSound!, onPlay: () => context.push('/community/sound')),

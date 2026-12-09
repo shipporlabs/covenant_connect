@@ -19,6 +19,7 @@ import '../screens/events/event_detail_screen.dart';
 import '../screens/events/event_confirmed_screen.dart';
 import '../screens/browse/browse_screen.dart';
 import '../screens/matches/matches_screen.dart';
+import '../screens/profile/warm_intro_screen.dart';
 import '../screens/settings/photos_screen.dart';
 import '../screens/profile/member_profile_screen.dart';
 import '../screens/chat/chat_list_screen.dart';
@@ -178,7 +179,7 @@ final GoRouter appRouter = GoRouter(
               // v3.4: the Matches tab is the tier-based `GET /matches`
               // deck; "Browse everyone" (`GET /members`) sits under it.
               path: '/matches',
-              builder: (context, state) => const MatchesScreen(),
+              builder: (context, state) => MatchesScreen(browse: state.uri.queryParameters['view'] == 'browse'),
               routes: [
                 GoRoute(path: 'browse', builder: (context, state) => const BrowseScreen()),
                 GoRoute(
@@ -296,6 +297,16 @@ final GoRouter appRouter = GoRouter(
       path: '/chats/:id',
       parentNavigatorKey: rootNavigatorKey,
       builder: (context, state) => ConversationScreen(otherProfileId: state.pathParameters['id']!),
+    ),
+    // v3.7 screens 15–16. Top-level so the member profile underneath
+    // keeps its own route data (match %).
+    GoRoute(
+      path: '/warm-intro/:id',
+      parentNavigatorKey: rootNavigatorKey,
+      builder: (context, state) => WarmIntroScreen(
+        memberId: state.pathParameters['id']!,
+        args: state.extra is WarmIntroArgs ? state.extra as WarmIntroArgs : null,
+      ),
     ),
     GoRoute(
       path: '/notifications',
