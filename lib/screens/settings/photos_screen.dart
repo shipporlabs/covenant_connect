@@ -4,6 +4,8 @@ import 'package:go_router/go_router.dart';
 import 'package:image_picker/image_picker.dart';
 import '../../config/app_config.dart';
 import '../../repositories/my_media_repository.dart';
+import '../../repositories/profile_repository.dart';
+import '../../services/public_api_client.dart';
 import '../../services/backend_error.dart';
 import '../../theme/app_colors.dart';
 import '../../theme/app_dimens.dart';
@@ -35,6 +37,9 @@ class _PhotosScreenState extends State<PhotosScreen> {
   MyMedia? _media;
   bool _loading = true;
   bool _failed = false;
+
+  /// The signed-in account has no profile row on the server yet.
+  bool _noProfile = false;
   double? _videoProgress;
 
   @override
@@ -52,7 +57,12 @@ class _PhotosScreenState extends State<PhotosScreen> {
       final media = await _repository.fetch().timeout(const Duration(seconds: 20));
       if (mounted) setState(() => _media = media);
     } catch (error) {
-      if (mounted) {
+      if (!mounted) return;
+      final noProfile = error is NoProfileRowException ||
+          (error is PublicEndpointNotExposedException && error.isNoProfile);
+      if (noProfile) {
+        setState(() => _noProfile = true);
+      } else {
         if (_media == null) setState(() => _failed = true);
         BackendError.showSnackBar(context, error);
       }
@@ -315,7 +325,34 @@ class _PhotosScreenState extends State<PhotosScreen> {
             Expanded(
               child: _loading
                   ? const Center(child: CircularProgressIndicator(color: AppColors.lime))
-                  : _failed
+                  : _noProfile
+                      ? Center(
+                          child: Padding(
+                            padding: const EdgeInsets.all(AppDimens.pageMargin),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text("Your profile isn't ready yet", style: AppTextStyles.displaySmall(), textAlign: TextAlign.center),
+                                const SizedBox(height: AppDimens.space2),
+                                Text(
+                                  "We couldn't find a profile for this account, so photos can't be added yet. "
+                                  'Try again in a minute, or contact support if it keeps happening.',
+                                  style: AppTextStyles.secondary(),
+                                  textAlign: TextAlign.center,
+                                ),
+                                const SizedBox(height: AppDimens.space3),
+                                TextButton(
+                                  onPressed: () {
+                                    setState(() => _noProfile = false);
+                                    _load();
+                                  },
+                                  child: Text('Try again', style: AppTextStyles.bodyBold(color: AppColors.lime)),
+                                ),
+                              ],
+                            ),
+                          ),
+                        )
+                      : _failed
                       ? Center(
                           child: Column(
                             mainAxisSize: MainAxisSize.min,
@@ -406,6 +443,7 @@ class _TitleBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return SizedBox(
+      width: double.infinity,
       height: 52,
       child: Stack(
         alignment: Alignment.center,

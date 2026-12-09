@@ -165,6 +165,7 @@ class _AdjustPhotoScreenState extends State<AdjustPhotoScreen> {
         child: Column(
           children: [
             SizedBox(
+              width: double.infinity,
               height: 52,
               child: Stack(
                 alignment: Alignment.center,
@@ -359,6 +360,7 @@ class PhotoUploadedScreen extends StatelessWidget {
         child: Column(
           children: [
             SizedBox(
+              width: double.infinity,
               height: 52,
               child: Stack(
                 alignment: Alignment.center,
