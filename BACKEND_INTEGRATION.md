@@ -369,6 +369,119 @@ pull-to-refresh via `RefreshIndicator`; added on top of that:
   doing — the manual refresh button and pull-to-refresh gesture still
   report errors directly since those are user-initiated.
 
+## 0i. December 2026 — v3.5 accounts, onboarding order, splash
+
+**Why "nothing was saved".** Three things, all fixed:
+1. The Spotlight answers lived only in memory. Confirming the email takes
+   the member to their mail app and the website, and Android often closes
+   the app meanwhile, so the answers were gone by the time they signed in.
+   They're now kept in secure storage (`lib/utils/questionnaire_store.dart`)
+   and written to the profile after the first sign-in
+   (`lib/repositories/onboarding_repository.dart`, via `POST /settings/profile`,
+   only filling fields that are still empty).
+2. Sign-up never sent `full_name`, which v3.5 says the profile is created from.
+3. The app used the PKCE auth flow with an `emailRedirectTo` back into the
+   app. PKCE codes can only be exchanged on the phone that started the
+   request, so the website could never finish confirmation or reset. The
+   app now uses the implicit flow and sends **no** redirect address
+   (v3.5 §1), and the deep-link listener is gone.
+
+**v3.5 checklist:** `is_email_blocked` before sign-up; "You already have an
+account" when sign-up returns no session and empty identities; mapped
+messages for invalid credentials, unconfirmed email (with Resend), weak
+password (422) and rate limits (429); `resend(type: signup)`;
+`resetPasswordForEmail` without `redirectTo`; Reset link sent copy;
+sign-out with local scope.
+
+**Order after the questions:** Create account (10) → Check your inbox (11)
+→ Sign in (12) → Spotlight welcome (13) → Add my photo (Photos, 72) or
+Skip → Home. The router sends a member who signs in with answers still on
+the device to screen 13, which saves them.
+
+**Question 5 — phone number.** New step after location (8 steps total),
+saved as `phone` and `whatsapp`.
+
+**Answer → profile field mapping:** `name`→`full_name`, `gender`
+Woman/Man→Female/Male, `age_bracket`→`age` (middle of the range),
+`location`, `phone`→`phone`+`whatsapp`, `denomination`, `goal`,
+`timeline_goal`→`timeline`. The raw answers also go as sign-up metadata.
+
+**Splash / brand.** `BrandMark` and the new `BrandWordmark` draw the real
+artwork (`assets/images/Covenant_Connect_Mark_White.png` and
+`…Wordmark_White.png`, tinted). Splash follows screens 01→02, Welcome
+follows 03. Android's native launch screen and Android 12+ splash are now
+dark with the lime knot (no white flash), and the launcher icon is the
+knot on black.
+
+## 0h. December 2026 — v3.4 guide (Matches home + Member profile) and the Photos / Edit profile screens
+
+**Matches tab (screens 62–66).** The bottom-nav Matches tab is now the
+tier-based `GET /matches` deck (`lib/screens/matches/matches_screen.dart`).
+"Browse everyone" (`GET /members`) moved to `/matches/browse`, linked from
+the Matches header.
+
+| v3.4 field / rule | Where it's handled |
+| --- | --- |
+| Filters `gender`, `goal`, `age_min`/`age_max`, `denomination`, `location`, `timeline`, `values`, `faith_level`, `verified=true` | `MatchFilters.toQuery()` in `lib/models/match_card.dart`; `values` is sent as one comma-separated param |
+| `seed` keeps the deck stable on refresh | `SpotlightRepository.dailySeed()`: one seed per local day, shared by Home and Matches |
+| `allowed_filters` / `filters_locked` / `filters_applied` | The filter sheet locks what the plan doesn't include (with the plan that unlocks it, from the guide's tier table); ignored filters show a lock on their chip and an upgrade notice naming them |
+| `next_tier` | Every Upgrade button says "Upgrade to Silver/Gold/Platinum" |
+| `summary`, `widened`, `verified_only` | Line under the header; "We widened your matches today"; "Showing verified members only" |
+| `profile_ready: false` | "Complete your profile to see matches" → Edit profile |
+| Locked cards | Blurred photo, initial + percent, Upgrade; tapping never opens the profile |
+| `reveal: null` (Platinum) | No "more matches behind your plan" notice |
+
+**Member profile (screens 67–71).** `member_profile_screen.dart` was
+rebuilt on `GET /profile?id=`: photo carousel with page bars, match % (passed
+from the tapped card via `extra`, or `percent` if the endpoint sends one),
+"Why you match" from `shared_answers`, About / Faith / Relationship,
+values/interests/traits/lifestyle chips with shared ones highlighted,
+photos grid + full-screen viewer, intro video tile, and contact rows that
+show 🔒 with the unlocking plan when the server returns `null`.
+`shared_phone` (new `MemberProfileDetail.sharedPhone`) shows once both
+members agreed. The ⋯ menu has Share (now the native share sheet via
+`share_plus`), Report (`/match-report`) and Block (`/settings/blocked`).
+A 404 shows "Member not available". Message opens `/chats/:id` when
+`can_message` is true.
+
+Not confirmed by the guide and worth checking with the backend team:
+- **`shared_answers` shape.** Read as `{ field: [values] | value | {values: [...]} }`
+  (`MemberProfileDetail.sharedValuesFor` / `whyYouMatch`).
+- **Pray & Connect.** The guide says profile actions use "existing
+  endpoints: Pray & Connect (`/connect`)", but no `/connect` request shape
+  is documented anywhere we have, so the app still inserts into
+  `connection_requests` as before.
+- **Intro video playback** needs `video_player`; the tile shows the video
+  and its length only.
+
+**Photos & intro video (screens 72–75).** New `photos_screen.dart`
+(six-slot grid, tips, source sheet), `adjust_photo_screen.dart` (4:5 crop
+with pinch/drag, live upload %, "Photo uploaded" screen) and
+`lib/repositories/my_media_repository.dart` on the confirmed
+`/settings/media` section: `upload_url` → PUT → `add` / `set_main` /
+`delete`. **The field names inside those actions are guesses**
+(`kind`, `file_name`, `content_type`, `size_bytes`, `storage_path`, `id`,
+responses `upload_url`/`storage_path`/`media`) and every response is read
+defensively; fix them in that one file once confirmed. Photos are cropped
+and re-encoded to JPEG in an isolate (`lib/services/photo_processing.dart`,
+`image` package), capped at 5 MB; videos at 60 s / 50 MB. Route:
+`/profile/settings/photos` (root-level, like the other settings pages, so
+it opens above Settings and Edit profile; this means no bottom nav on that
+screen, unlike the mock). New packages: `image_picker`, `image`; iOS
+camera / photo library / microphone usage strings added to `Info.plist`.
+
+**Edit profile (screens 76–79).** Rebuilt to the new design: label-above
+fields, dropdowns for age / gender / genotype / denomination / faith
+commitment / goal / timeline / love language / marital status, chips for
+core values (max 5) / interests / lifestyle, counters on headline (120)
+and quote (500), and client-side checks ("You must be 18 or older.",
+"Enter a valid email address.") with an "N fields need attention" banner.
+"Not editable here" links to Plan & billing, Verification and Photos.
+Option lists live in `lib/data/profile_options.dart` and are shared with
+the Matches filter sheet; a member's saved value is always kept even when
+it isn't in a list. Still `GET/POST /settings/profile`, sending only
+changed fields.
+
 ## 1. What's wired up
 
 | Area | Files |

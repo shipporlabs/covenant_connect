@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../data/mock_data.dart';
 import '../../theme/app_colors.dart';
 import '../../theme/app_dimens.dart';
@@ -18,6 +19,8 @@ class _Step {
     required this.type,
     this.options = const [],
     this.hint,
+    this.keyboard,
+    this.minDigits,
   });
 
   final String key;
@@ -26,9 +29,14 @@ class _Step {
   final _StepType type;
   final List<String> options;
   final String? hint;
+  final TextInputType? keyboard;
+
+  /// For the phone step: how many digits make a plausible number.
+  final int? minDigits;
 }
 
-/// The full 7-step Match Spotlight questionnaire.
+/// The full 8-step Match Spotlight questionnaire (phone number added as
+/// question 5 in December 2026).
 ///
 /// Only steps 5, 6 and 7 ("Where do you worship?", "What are you here
 /// for?", "If God leads, when would you hope to marry?") had supplied
@@ -78,6 +86,17 @@ class _SpotlightScreenState extends State<SpotlightScreen> {
       type: _StepType.text,
       hint: 'City, country',
     ),
+    // Question 5 (added Dec 2026): phone number, WhatsApp preferred.
+    const _Step(
+      key: 'phone',
+      title: "What's your phone number?",
+      subtitle: 'WhatsApp preferred. Our Journey Advisors will call to welcome you — '
+          'only Gold/Platinum members and our care team can see it.',
+      type: _StepType.text,
+      hint: 'e.g. 0801 234 5678',
+      keyboard: TextInputType.phone,
+      minDigits: 7,
+    ),
     const _Step(
       key: 'denomination',
       title: 'Where do you worship?',
@@ -108,6 +127,14 @@ class _SpotlightScreenState extends State<SpotlightScreen> {
   _Step get _step => _steps[_stepIndex];
 
   @override
+  void initState() {
+    super.initState();
+    // Answers are kept on the device, so a member who left half-way
+    // picks up where they were.
+    _restoreStepState();
+  }
+
+  @override
   void dispose() {
     _textController.dispose();
     super.dispose();
@@ -126,13 +153,25 @@ class _SpotlightScreenState extends State<SpotlightScreen> {
     if (_step.type == _StepType.text) {
       final value = _textController.text.trim();
       if (value.isEmpty) return;
+      final minDigits = _step.minDigits;
+      if (minDigits != null && RegExp(r'\d').allMatches(value).length < minDigits) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Enter a phone number we can reach you on.')),
+        );
+        return;
+      }
       QuestionnaireStore.setAnswer(_step.key, value);
     } else {
       QuestionnaireStore.setAnswer(_step.key, _step.options[_selectedOption]);
     }
 
     if (_stepIndex == _steps.length - 1) {
-      context.push('/questionnaire/welcome');
+      // New members create their account next (screen 10). Someone
+      // already signed in (sent here because their profile wasn't set
+      // up) goes straight to the Spotlight welcome, which saves the
+      // answers to their profile.
+      final signedIn = Supabase.instance.client.auth.currentUser != null;
+      context.push(signedIn ? '/questionnaire/welcome' : '/sign-up');
       return;
     }
 
@@ -144,7 +183,7 @@ class _SpotlightScreenState extends State<SpotlightScreen> {
 
   void _back() {
     if (_stepIndex == 0) {
-      context.pop();
+      context.canPop() ? context.pop() : context.go('/welcome');
       return;
     }
     setState(() {
@@ -199,7 +238,13 @@ class _SpotlightScreenState extends State<SpotlightScreen> {
               const SizedBox(height: AppDimens.space6),
               Expanded(
                 child: step.type == _StepType.text
-                    ? _TextStep(controller: _textController, hint: step.hint ?? '', onSubmitted: (_) => _continue())
+                    ? _TextStep(
+                        key: ValueKey(step.key),
+                        controller: _textController,
+                        hint: step.hint ?? '',
+                        keyboard: step.keyboard,
+                        onSubmitted: (_) => _continue(),
+                      )
                     : ListView.separated(
                         itemCount: step.options.length,
                         separatorBuilder: (_, __) => const SizedBox(height: AppDimens.space3),
@@ -222,11 +267,13 @@ class _SpotlightScreenState extends State<SpotlightScreen> {
                         },
                       ),
               ),
-              Text(
-                'Your answers shape the matches we hand-pick for you. Nothing is shown publicly.',
-                style: AppTextStyles.secondary(),
-              ),
-              const SizedBox(height: AppDimens.space4),
+              if (step.type == _StepType.choice) ...[
+                Text(
+                  'Your answers shape the matches we hand-pick for you. Nothing is shown publicly.',
+                  style: AppTextStyles.secondary(),
+                ),
+                const SizedBox(height: AppDimens.space4),
+              ],
               PrimaryButton(label: 'Continue', onPressed: canContinue ? _continue : null),
               const SizedBox(height: AppDimens.space2),
               Center(child: Text('Takes under two minutes', style: AppTextStyles.secondary())),
@@ -240,17 +287,19 @@ class _SpotlightScreenState extends State<SpotlightScreen> {
 }
 
 class _TextStep extends StatelessWidget {
-  const _TextStep({required this.controller, required this.hint, required this.onSubmitted});
+  const _TextStep({super.key, required this.controller, required this.hint, required this.onSubmitted, this.keyboard});
 
   final TextEditingController controller;
   final String hint;
   final ValueChanged<String> onSubmitted;
+  final TextInputType? keyboard;
 
   @override
   Widget build(BuildContext context) {
-    return Align(
-      alignment: Alignment.topLeft,
-      child: Container(
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Container(
         padding: const EdgeInsets.symmetric(horizontal: AppDimens.space4, vertical: AppDimens.space2),
         decoration: BoxDecoration(
           color: AppColors.cardFillDark,
@@ -260,6 +309,7 @@ class _TextStep extends StatelessWidget {
         child: TextField(
           controller: controller,
           autofocus: true,
+          keyboardType: keyboard,
           style: AppTextStyles.displaySmall().copyWith(fontSize: 16),
           cursorColor: AppColors.lime,
           textInputAction: TextInputAction.done,
@@ -272,6 +322,9 @@ class _TextStep extends StatelessWidget {
           ),
         ),
       ),
+        const SizedBox(height: AppDimens.space3),
+        Text('Your answer is saved as you go.', style: AppTextStyles.secondary()),
+      ],
     );
   }
 }

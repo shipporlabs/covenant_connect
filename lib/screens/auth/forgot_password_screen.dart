@@ -35,7 +35,7 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
       await _authRepository.sendPasswordResetEmail(email);
       if (mounted) context.push('/auth/reset-link-sent', extra: email);
     } catch (error) {
-      if (mounted) BackendError.showSnackBar(context, error);
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(authErrorMessage(error))));
     } finally {
       if (mounted) setState(() => _submitting = false);
     }
@@ -53,7 +53,7 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
             children: [
               const SizedBox(height: AppDimens.space3),
               IconButton(
-                onPressed: () => context.pop(),
+                onPressed: () => context.canPop() ? context.pop() : context.go('/sign-in'),
                 icon: const Icon(Icons.chevron_left, color: AppColors.cream),
               ),
               const SizedBox(height: AppDimens.space4),

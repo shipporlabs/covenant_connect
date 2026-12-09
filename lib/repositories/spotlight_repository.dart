@@ -1,3 +1,4 @@
+import 'dart:math';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../models/match_card.dart';
 import '../models/members_result.dart';
@@ -36,13 +37,37 @@ class SpotlightRepository {
 
   SupabaseClient get _client => Supabase.instance.client;
 
-  /// Today's curated match deck — confirmed shape (v3 guide):
-  /// `GET /api/public/mobile/matches?seed=0..1`. Pass the same [seed]
-  /// back across a session to keep the same deck on refresh (the guide
-  /// suggests storing one seed per day); omit it to let the server pick.
-  Future<MatchesResult> fetchMatches({double? seed}) async {
-    final result = await _api.get('/api/public/mobile/matches', query: seed == null ? null : {'seed': seed.toString()});
+  /// Today's match deck — `GET /api/public/mobile/matches` (v3.4).
+  ///
+  /// [filters] outside the member's plan are ignored server-side and
+  /// come back in `MatchesResult.filtersLocked`. Locking is decided
+  /// before filters, so the same people stay unlocked however the
+  /// member filters.
+  ///
+  /// [seed] (0–1) keeps the deck stable on refresh. When omitted, one
+  /// seed per calendar day is used for the whole app session, so Home's
+  /// preview and the Matches tab show the same deck in the same order.
+  Future<MatchesResult> fetchMatches({double? seed, MatchFilters filters = MatchFilters.empty}) async {
+    final query = <String, String>{
+      'seed': (seed ?? dailySeed()).toString(),
+      ...filters.toQuery(),
+    };
+    final result = await _api.get('/api/public/mobile/matches', query: query);
     return MatchesResult.fromMap(result);
+  }
+
+  static String? _seedDay;
+  static double? _seed;
+
+  /// One random seed per local calendar day, kept in memory.
+  static double dailySeed() {
+    final now = DateTime.now();
+    final day = '${now.year}-${now.month}-${now.day}';
+    if (_seedDay != day || _seed == null) {
+      _seedDay = day;
+      _seed = Random().nextDouble();
+    }
+    return _seed!;
   }
 
   /// "Browse everyone" — confirmed shape (v3 guide):

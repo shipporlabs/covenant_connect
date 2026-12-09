@@ -24,6 +24,8 @@ class MemberProfileDetail {
     required this.contactUnlocked,
     required this.phoneUnlocked,
     this.phoneExchange,
+    this.sharedPhone,
+    this.percent,
   });
 
   final Profile profile;
@@ -52,6 +54,60 @@ class MemberProfileDetail {
   /// `null`. Shape isn't pinned down further by the guide, so this is
   /// kept as a raw map for callers that need it.
   final Map<String, dynamic>? phoneExchange;
+
+  /// v3.4: the other member's number, present only after both members
+  /// agreed to share numbers. Accepts a plain string or an object with a
+  /// `phone`/`number`/`whatsapp` key, since the guide doesn't pin the
+  /// shape down.
+  final String? sharedPhone;
+
+  /// Match percentage if the endpoint includes one (top-level `percent`
+  /// or `shared_answers.percent`). The Matches tab also passes the
+  /// card's percent when opening a profile, which wins over this.
+  final int? percent;
+
+  /// Values the two members share for one profile field, lower-cased,
+  /// read from [sharedAnswers] (v3.4: "for 'Why you match' /
+  /// highlighting shared chips"). The guide doesn't fix the shape, so a
+  /// list, a single string, or `{values: [...]}` are all accepted.
+  Set<String> sharedValuesFor(String key) {
+    final raw = sharedAnswers[key];
+    Iterable<dynamic> items;
+    if (raw is List) {
+      items = raw;
+    } else if (raw is Map && raw['values'] is List) {
+      items = raw['values'] as List;
+    } else if (raw is String || raw is num) {
+      items = [raw];
+    } else {
+      items = const [];
+    }
+    return items.map((e) => e.toString().trim().toLowerCase()).where((e) => e.isNotEmpty).toSet();
+  }
+
+  /// "Why you match" lines built from [sharedAnswers]: one
+  /// `(label, value)` per shared field, skipping bookkeeping keys.
+  List<(String, String)> get whyYouMatch {
+    const skip = {'percent', 'children', 'count', 'total'};
+    final out = <(String, String)>[];
+    sharedAnswers.forEach((key, value) {
+      if (skip.contains(key)) return;
+      String text;
+      if (value is List) {
+        text = value.map((e) => e.toString()).where((e) => e.trim().isNotEmpty).join(', ');
+      } else if (value is Map && value['values'] is List) {
+        text = (value['values'] as List).map((e) => e.toString()).join(', ');
+      } else if (value is bool) {
+        text = value ? 'Yes' : '';
+      } else {
+        text = value?.toString() ?? '';
+      }
+      if (text.trim().isEmpty) return;
+      final label = key == 'core_values' ? 'Values' : key.replaceAll('_', ' ');
+      out.add((label[0].toUpperCase() + label.substring(1), text));
+    });
+    return out;
+  }
 
   bool get connectionPending => connection == 'pending';
   bool get connectionAccepted => connection == 'accepted';
@@ -93,6 +149,21 @@ class MemberProfileDetail {
       contactUnlocked: map['contact_unlocked'] as bool? ?? false,
       phoneUnlocked: map['phone_unlocked'] as bool? ?? false,
       phoneExchange: phoneExchange != null ? Map<String, dynamic>.from(phoneExchange) : null,
+      sharedPhone: _readPhone(map['shared_phone']),
+      percent: (map['percent'] as num?)?.round() ??
+          (sharedAnswers != null ? (sharedAnswers['percent'] as num?)?.round() : null),
     );
+  }
+
+  static String? _readPhone(dynamic raw) {
+    if (raw == null) return null;
+    if (raw is String) return raw.trim().isEmpty ? null : raw.trim();
+    if (raw is Map) {
+      for (final key in ['phone', 'number', 'whatsapp']) {
+        final v = raw[key];
+        if (v is String && v.trim().isNotEmpty) return v.trim();
+      }
+    }
+    return null;
   }
 }

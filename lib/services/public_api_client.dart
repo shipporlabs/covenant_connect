@@ -77,7 +77,15 @@ class PublicApiClient {
 
   Map<String, dynamic> _parse(http.Response response) {
     if (response.statusCode == 404) {
-      throw PublicEndpointNotExposedException(response.request?.url.path ?? '');
+      // Some routes answer 404 on purpose (e.g. `{"error":"no_profile"}`
+      // when the member has no profile row yet), so keep the server's
+      // error code instead of always assuming the route is missing.
+      String? serverError;
+      try {
+        final decoded = jsonDecode(response.body);
+        if (decoded is Map && decoded['error'] is String) serverError = decoded['error'] as String;
+      } catch (_) {}
+      throw PublicEndpointNotExposedException(response.request?.url.path ?? '', serverError: serverError);
     }
     if (response.statusCode == 401) {
       throw PublicApiException(401, 'Unauthorized', message: 'Your session has expired — please sign in again.');
@@ -109,11 +117,24 @@ class PublicApiClient {
 /// this specifically in the UI to show "ask the backend team to expose
 /// this" rather than a generic network-error message.
 class PublicEndpointNotExposedException implements Exception {
-  PublicEndpointNotExposedException(this.path);
+  PublicEndpointNotExposedException(this.path, {this.serverError});
   final String path;
 
+  /// The `error` string from a JSON 404 body, when there was one.
+  final String? serverError;
+
+  /// The signed-in account has no profile row yet (404 `no_profile`).
+  bool get isNoProfile {
+    final e = (serverError ?? '').toLowerCase();
+    return e.contains('no_profile') || e.contains('no profile') || e.contains('profile not found');
+  }
+
   @override
-  String toString() => "The backend team hasn't exposed $path yet — raise it as a ticket before shipping this flow.";
+  String toString() {
+    if (isNoProfile) return "Your profile isn't set up yet. Finish the Spotlight questions to get started.";
+    if ((serverError ?? '').isNotEmpty) return serverError!;
+    return "The backend team hasn't exposed $path yet — raise it as a ticket before shipping this flow.";
+  }
 }
 
 /// [message] is the server's own `error` string when the response body

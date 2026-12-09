@@ -235,9 +235,22 @@ class _BrowseScreenState extends State<BrowseScreen> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               const SizedBox(height: AppDimens.space3),
-              ScreenHeader(
-                title: 'Browse members',
-                subtitle: _loading ? 'Loading...' : '$_total member${_total == 1 ? '' : 's'}',
+              Row(
+                children: [
+                  // Browse now opens from the Matches tab (v3.4), so it
+                  // needs a way back.
+                  if (context.canPop())
+                    IconButton(
+                      onPressed: () => context.pop(),
+                      icon: const Icon(Icons.chevron_left, color: AppColors.cream),
+                    ),
+                  Expanded(
+                    child: ScreenHeader(
+                      title: 'Browse members',
+                      subtitle: _loading ? 'Loading...' : '$_total member${_total == 1 ? '' : 's'}',
+                    ),
+                  ),
+                ],
               ),
               const SizedBox(height: AppDimens.space4),
               Row(

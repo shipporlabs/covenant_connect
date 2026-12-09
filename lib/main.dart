@@ -1,11 +1,8 @@
-import 'dart:async';
-import 'package:app_links/app_links.dart';
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'config/app_config.dart';
-import 'repositories/auth_repository.dart';
 import 'routing/app_router.dart';
-import 'services/secure_local_storage.dart';
+import 'utils/questionnaire_store.dart';
 import 'theme/app_theme.dart';
 
 Future<void> main() async {
@@ -14,9 +11,16 @@ Future<void> main() async {
   await Supabase.initialize(
     url: AppConfig.supabaseUrl,
     anonKey: AppConfig.supabaseAnonKey,
-    authOptions:
-        const FlutterAuthClientOptions(authFlowType: AuthFlowType.pkce),
+    // v3.5: sign-up confirmation and password reset now finish on the
+    // website, never back in the app. PKCE can't work for that — its
+    // one-time code can only be exchanged on the phone that started the
+    // request, which is why those links "could not be used" before. The
+    // implicit flow lets the website screens complete them.
+    authOptions: const FlutterAuthClientOptions(authFlowType: AuthFlowType.implicit),
   );
+
+  // Spotlight answers survive the trip to the email app and back.
+  await PendingSpotlight.load();
 
   runApp(const CovenantConnectApp());
 }
@@ -29,35 +33,6 @@ class CovenantConnectApp extends StatefulWidget {
 }
 
 class _CovenantConnectAppState extends State<CovenantConnectApp> {
-  final _appLinks = AppLinks();
-  StreamSubscription<Uri>? _linkSubscription;
-  final _authRepository = AuthRepository();
-
-  @override
-  void initState() {
-    super.initState();
-    _listenForAuthDeepLinks();
-  }
-
-  /// Email confirmation and password-recovery links land back in the app
-  /// as `covenantconnect://auth-callback?...` (see AppConfig and
-  /// BACKEND_INTEGRATION.md for the native registration steps this still
-  /// needs on each platform). Supabase exchanges the code in the URL for
-  /// a session; `onAuthStateChange` in the router then reacts to it.
-  void _listenForAuthDeepLinks() {
-    _linkSubscription = _appLinks.uriLinkStream.listen((uri) {
-      if (uri.scheme == AppConfig.authRedirectScheme) {
-        _authRepository.handleDeepLink(uri);
-      }
-    });
-  }
-
-  @override
-  void dispose() {
-    _linkSubscription?.cancel();
-    super.dispose();
-  }
-
   @override
   Widget build(BuildContext context) {
     return MaterialApp.router(

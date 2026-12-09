@@ -323,7 +323,7 @@ class _ProfileSettingsScreenState extends State<ProfileSettingsScreen> {
                     const SizedBox(height: AppDimens.space3),
                     _NavRow(
                       label: 'Photos & intro video',
-                      onTap: () => _infoDialog('Photos & intro video', 'Manage your gallery from your profile — this shortcut will jump there in a future update.'),
+                      onTap: () => context.push('/profile/settings/photos'),
                     ),
                     _NavRow(
                       label: 'ID verification · ${profile?.isVerified == true ? 'Approved' : 'Pending'}',

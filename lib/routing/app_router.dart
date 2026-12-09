@@ -18,6 +18,8 @@ import '../screens/events/events_screen.dart';
 import '../screens/events/event_detail_screen.dart';
 import '../screens/events/event_confirmed_screen.dart';
 import '../screens/browse/browse_screen.dart';
+import '../screens/matches/matches_screen.dart';
+import '../screens/settings/photos_screen.dart';
 import '../screens/profile/member_profile_screen.dart';
 import '../screens/chat/chat_list_screen.dart';
 import '../screens/chat/conversation_screen.dart';
@@ -44,6 +46,7 @@ import '../screens/settings/blocked_members_screen.dart';
 import '../screens/settings/edit_profile_screen.dart';
 import '../screens/settings/receipts_screen.dart';
 import '../widgets/app_bottom_nav.dart';
+import '../utils/questionnaire_store.dart';
 
 /// Root navigator key — used by routes that must escape the bottom-nav
 /// shell entirely (splash, onboarding, auth, questionnaire, the
@@ -104,7 +107,11 @@ final GoRouter appRouter = GoRouter(
     if (path == '/splash') return null; // splash decides its own destination
 
     if (!signedIn && !_publicPaths.contains(path)) return '/welcome';
-    if (signedIn && (path == '/welcome' || path == '/sign-in' || path == '/sign-up')) return '/home';
+    if (signedIn && (path == '/welcome' || path == '/sign-in' || path == '/sign-up' || path == '/auth/confirm-pending')) {
+      // First sign-in after the Spotlight questions: the welcome screen
+      // (13) saves the answers to the profile, then offers Add my photo.
+      return PendingSpotlight.hasAnswers ? '/questionnaire/welcome' : '/home';
+    }
     return null;
   },
   routes: [
@@ -113,7 +120,7 @@ final GoRouter appRouter = GoRouter(
     GoRoute(
       path: '/sign-in',
       parentNavigatorKey: rootNavigatorKey,
-      builder: (context, state) => const SignInScreen(),
+      builder: (context, state) => SignInScreen(email: state.extra is String ? state.extra as String : null),
     ),
     GoRoute(
       path: '/sign-up',
@@ -123,7 +130,7 @@ final GoRouter appRouter = GoRouter(
     GoRoute(
       path: '/auth/confirm-pending',
       parentNavigatorKey: rootNavigatorKey,
-      builder: (context, state) => ConfirmPendingScreen(email: state.extra as String?),
+      builder: (context, state) => ConfirmPendingScreen(email: state.extra is String ? state.extra as String : null),
     ),
     GoRoute(
       path: '/auth/forgot-password',
@@ -168,12 +175,20 @@ final GoRouter appRouter = GoRouter(
         StatefulShellBranch(
           routes: [
             GoRoute(
+              // v3.4: the Matches tab is the tier-based `GET /matches`
+              // deck; "Browse everyone" (`GET /members`) sits under it.
               path: '/matches',
-              builder: (context, state) => const BrowseScreen(),
+              builder: (context, state) => const MatchesScreen(),
               routes: [
+                GoRoute(path: 'browse', builder: (context, state) => const BrowseScreen()),
                 GoRoute(
                   path: 'member/:id',
-                  builder: (context, state) => MemberProfileScreen(memberId: state.pathParameters['id']!),
+                  builder: (context, state) => MemberProfileScreen(
+                    memberId: state.pathParameters['id']!,
+                    // The deck passes the card's match % so the profile
+                    // can show it (screen 67).
+                    matchPercent: state.extra is int ? state.extra as int : null,
+                  ),
                 ),
               ],
             ),
@@ -296,6 +311,15 @@ final GoRouter appRouter = GoRouter(
       path: '/profile/settings/edit',
       parentNavigatorKey: rootNavigatorKey,
       builder: (context, state) => const EditProfileScreen(),
+    ),
+    // Screens 72–75: your photos & intro video. Root-level like the other
+    // settings pages: it's opened from Settings and Edit profile, which
+    // already sit above the shell, and a shell route pushed from there
+    // would land underneath them.
+    GoRoute(
+      path: '/profile/settings/photos',
+      parentNavigatorKey: rootNavigatorKey,
+      builder: (context, state) => const PhotosScreen(),
     ),
     GoRoute(
       path: '/profile/settings/blocked',

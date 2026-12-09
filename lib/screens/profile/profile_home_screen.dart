@@ -35,6 +35,16 @@ class _ProfileHomeScreenState extends State<ProfileHomeScreen> {
     try {
       final profile = await _profileRepository.myProfile();
       if (mounted) setState(() => _profile = profile);
+    } on NoProfileRowException catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(error.toString()),
+            duration: const Duration(seconds: 8),
+            action: SnackBarAction(label: 'Start', onPressed: () => context.go('/questionnaire')),
+          ),
+        );
+      }
     } catch (error) {
       if (mounted) BackendError.showSnackBar(context, error);
     } finally {

@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
+import 'package:url_launcher/url_launcher.dart';
 import '../../repositories/auth_repository.dart';
-import '../../services/backend_error.dart';
 import '../../theme/app_colors.dart';
 import '../../theme/app_dimens.dart';
 import '../../theme/app_text_styles.dart';
@@ -35,7 +35,7 @@ class _ResetLinkSentScreenState extends State<ResetLinkSentScreen> {
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Reset link resent.')));
       }
     } catch (error) {
-      if (mounted) BackendError.showSnackBar(context, error);
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(authErrorMessage(error))));
     } finally {
       if (mounted) setState(() => _resending = false);
     }
@@ -72,9 +72,11 @@ class _ResetLinkSentScreenState extends State<ResetLinkSentScreen> {
               const SizedBox(height: AppDimens.space3),
               Center(
                 child: Text(
+                  // v3.5 §7: the same message whether or not the email has
+                  // an account; the new password is set in the browser.
                   widget.email == null
-                      ? "We've emailed you a link to set a new password. It expires in 60 minutes."
-                      : "We've emailed ${widget.email} a link to set a new password. It expires in 60 minutes.",
+                      ? "If an account exists for this email, we've sent a reset link. Set your new password in the browser, then come back and sign in."
+                      : "If an account exists for ${widget.email}, we've sent a reset link. Set your new password in the browser, then come back and sign in.",
                   style: AppTextStyles.secondary(),
                   textAlign: TextAlign.center,
                 ),
@@ -92,8 +94,16 @@ class _ResetLinkSentScreenState extends State<ResetLinkSentScreen> {
               const Spacer(),
               PrimaryButton(
                 label: 'Open mail app',
-                onPressed: () => ScaffoldMessenger.of(context)
-                    .showSnackBar(const SnackBar(content: Text('Open your device\'s mail app to continue.'))),
+                onPressed: () async {
+                  try {
+                    await launchUrl(Uri(scheme: 'mailto'), mode: LaunchMode.externalApplication);
+                  } catch (_) {
+                    if (context.mounted) {
+                      ScaffoldMessenger.of(context)
+                          .showSnackBar(const SnackBar(content: Text('Open your email app to find the link.')));
+                    }
+                  }
+                },
               ),
               const SizedBox(height: AppDimens.space3),
               Center(
