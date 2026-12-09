@@ -53,6 +53,12 @@ class Profile {
     this.preferredMinAge,
     this.preferredMaxAge,
     this.lastActive,
+    this.createdAt,
+    this.soundGenres = const [],
+    this.soundArtists = const [],
+    this.soundSignature,
+    this.soundMood,
+    this.sharedPhone,
   });
 
   final String id;
@@ -116,6 +122,19 @@ class Profile {
   /// Maps onto `profiles.last_seen_at`.
   final DateTime? lastActive;
 
+  /// v3.6: "Member since" on the profile overview.
+  final DateTime? createdAt;
+
+  /// v3.6 "Their sound" (screen 10).
+  final List<String> soundGenres;
+  final List<String> soundArtists;
+  final String? soundSignature;
+  final String? soundMood;
+
+  /// v3.6 §4.5: the other member's number once a Contact Exchange is
+  /// accepted.
+  final String? sharedPhone;
+
   factory Profile.fromMap(Map<String, dynamic> map) {
     List<String> asStringList(dynamic value) {
       if (value == null) return const [];
@@ -131,7 +150,7 @@ class Profile {
       phone: map['phone'] as String?,
       whatsapp: map['whatsapp'] as String?,
       instagram: map['instagram'] as String?,
-      age: map['age'] as int?,
+      age: (map['age'] as num?)?.toInt(),
       gender: map['gender'] as String?,
       location: map['location'] as String?,
       denomination: map['denomination'] as String?,
@@ -161,6 +180,12 @@ class Profile {
       preferredMinAge: map['match_age_min'] as int?,
       preferredMaxAge: map['match_age_max'] as int?,
       lastActive: map['last_seen_at'] != null ? DateTime.tryParse(map['last_seen_at'].toString()) : null,
+      createdAt: map['created_at'] != null ? DateTime.tryParse(map['created_at'].toString()) : null,
+      soundGenres: asStringList(map['sound_genres']),
+      soundArtists: asStringList(map['sound_artists']),
+      soundSignature: map['sound_signature'] as String?,
+      soundMood: map['sound_mood'] as String?,
+      sharedPhone: map['shared_phone'] is String ? map['shared_phone'] as String : null,
     );
   }
 

@@ -5,7 +5,7 @@ import 'package:go_router/go_router.dart';
 import 'package:share_plus/share_plus.dart';
 import '../../config/app_config.dart';
 import '../../models/member_profile_detail.dart';
-import '../../models/profile.dart';
+import '../../repositories/home_repository.dart';
 import '../../repositories/media_repository.dart';
 import '../../repositories/profile_repository.dart';
 import '../../repositories/settings_repository.dart';
@@ -18,26 +18,18 @@ import '../../widgets/app_button.dart';
 import '../../widgets/app_card.dart';
 import '../../widgets/member_avatar.dart';
 
-/// One member's profile — design pack v5 screens 67–71, backed by
-/// `GET /profile?id=` (mobile API v3.4, "same data as the website").
+/// One member's profile — dashboard screens 08–10 (mobile API v3.6 §4).
 ///
-/// - 67 overview: photo carousel, match %, "Why you match"
-///   (`shared_answers`), Pray & Connect / Message.
-/// - 68 About / Faith / Relationship.
-/// - 69 Values & interests, with the chips the two members share
-///   highlighted.
-/// - 70 Photos & intro video, and tier-gated contact: Instagram/email are
-///   `null` unless Silver+ or connected, phone/WhatsApp `null` unless
-///   Gold+; a `null` shows a 🔒 row. `shared_phone` appears only once
-///   both members agreed to swap numbers.
-/// - 71 Share / Report / Block menu (top-right ⋯).
+/// 08 overview: photo, match % (passed in from the match card), name,
+/// age, place · denomination, headline, quote, "Member since", "You both
+/// share" chips, photos & intro video. 09 Faith & intentions and "What
+/// makes them, them". 10 Their sound, Contact (tier locks and Contact
+/// Exchange), Seek warm intro, Block or report. A bottom bar keeps Pray &
+/// Connect and Save in reach; a compact header with the name and the
+/// current section appears once the photo scrolls away.
 ///
-/// A `404` means blocked, suspended or hidden → "Member not available".
-/// Opening the profile records a "viewed you" server-side, so this
-/// screen never records the view itself (that would double it).
-///
-/// [matchPercent] comes from the match card that was tapped, when there
-/// was one.
+/// A 404 shows "Member not available". Opening the profile records a
+/// "viewed you" on the server, so the app doesn't record it again.
 class MemberProfileScreen extends StatefulWidget {
   const MemberProfileScreen({super.key, required this.memberId, this.matchPercent});
 
@@ -49,32 +41,42 @@ class MemberProfileScreen extends StatefulWidget {
 }
 
 class _MemberProfileScreenState extends State<MemberProfileScreen> {
-  final _spotlightRepository = SpotlightRepository();
-  final _profileRepository = ProfileRepository();
-  final _mediaRepository = MediaRepository();
-  final _settingsRepository = SettingsRepository();
-  final _pageController = PageController();
+  final _spotlight = SpotlightRepository();
+  final _profiles = ProfileRepository();
+  final _settings = SettingsRepository();
+  final _scroll = ScrollController();
+  final _faithKey = GlobalKey();
+  final _soundKey = GlobalKey();
 
-  Profile? _profile;
   MemberProfileDetail? _detail;
-  List<GalleryPhoto> _gallery = [];
-  String _connection = 'none';
-  bool _canMessage = false;
-  bool _blocked = false;
-  bool _unavailable = false;
   bool _loading = true;
+  bool _unavailable = false;
+  String _connection = 'none';
+  bool _saved = false;
+  bool _warmIntroAsked = false;
   bool _acting = false;
-  int _page = 0;
+  ConnectUsage _usage = const ConnectUsage();
+  Map<String, dynamic>? _exchange;
+  String? _myProfileId;
+  double _offset = 0;
+
+  static const _heroHeight = 430.0;
 
   @override
   void initState() {
     super.initState();
+    _scroll.addListener(() {
+      final o = _scroll.offset;
+      if ((o > _heroHeight - 80) != (_offset > _heroHeight - 80) || (o - _offset).abs() > 40) {
+        setState(() => _offset = o);
+      }
+    });
     _load();
   }
 
   @override
   void dispose() {
-    _pageController.dispose();
+    _scroll.dispose();
     super.dispose();
   }
 
@@ -84,165 +86,189 @@ class _MemberProfileScreenState extends State<MemberProfileScreen> {
       _unavailable = false;
     });
     try {
-      final detail = await _profileRepository.fetchMobileProfile(widget.memberId).timeout(const Duration(seconds: 20));
-      if (mounted) {
-        setState(() {
-          _detail = detail;
-          _profile = detail.profile;
-          _gallery = detail.media;
-          _connection = detail.connection;
-          _canMessage = detail.canMessage;
-          _blocked = detail.blocked;
-          _loading = false;
-        });
-      }
-      return;
+      final detail = await _profiles.fetchMobileProfile(widget.memberId).timeout(const Duration(seconds: 20));
+      if (!mounted) return;
+      setState(() {
+        _detail = detail;
+        _connection = detail.connection;
+        _exchange = detail.phoneExchange;
+      });
+      unawaited(_loadExtras(detail));
     } on ProfileUnavailableException {
-      // v3.4: 404 = blocked, suspended or hidden. The older RPC path is
-      // still tried once in case the REST route itself is missing for
-      // this deployment — if RLS also returns nothing, it really is
-      // unavailable.
+      if (mounted) setState(() => _unavailable = true);
     } catch (error) {
-      if (mounted) {
-        BackendError.showSnackBar(context, error);
-        setState(() => _loading = false);
-      }
-      return;
-    }
-
-    try {
-      final profile = await _profileRepository.profileDetails(widget.memberId).timeout(const Duration(seconds: 20));
-      final gallery = await _mediaRepository
-          .profileMediaFor(widget.memberId)
-          .timeout(const Duration(seconds: 20))
-          .catchError((_) => <GalleryPhoto>[]);
-      unawaited(_spotlightRepository.recordProfileView(widget.memberId));
-      if (mounted) {
-        setState(() {
-          _detail = null;
-          _profile = profile;
-          _gallery = gallery;
-          _connection = 'none';
-          _canMessage = false;
-          _blocked = false;
-        });
-      }
-    } catch (_) {
-      if (mounted) {
-        setState(() {
-          _profile = null;
-          _unavailable = true;
-        });
-      }
+      if (mounted) BackendError.showSnackBar(context, error);
     } finally {
       if (mounted) setState(() => _loading = false);
     }
   }
 
-  Future<void> _prayAndConnect() async {
-    final profile = _profile;
-    if (profile == null) return;
+  /// Saved state, warm intro, the Pray & Connect meter and the Contact
+  /// Exchange — none of these should hold up the profile itself.
+  Future<void> _loadExtras(MemberProfileDetail detail) async {
+    final id = detail.profile.id;
+    try {
+      final keys = await _spotlight.savedKeys();
+      if (mounted) setState(() => _saved = keys.contains(SpotlightRepository.candidateKey(id)));
+    } catch (_) {}
+    try {
+      final asked = await _spotlight.hasWarmIntro(id);
+      if (mounted) setState(() => _warmIntroAsked = asked);
+    } catch (_) {}
+    try {
+      final usage = await _spotlight.fetchConnectUsage();
+      if (mounted) setState(() => _usage = usage);
+    } catch (_) {}
+    try {
+      _myProfileId = (await HomeRepository().me()).me.id;
+    } catch (_) {}
+    if (detail.connection == 'accepted') {
+      try {
+        final ex = await _spotlight.phoneExchangeFor(id);
+        if (mounted) setState(() => _exchange = ex ?? _exchange);
+      } catch (_) {}
+    }
+  }
+
+  void _show(String message) => ScaffoldMessenger.of(context)
+    ..hideCurrentSnackBar()
+    ..showSnackBar(SnackBar(content: Text(message)));
+
+  Future<void> _run(Future<void> Function() action, {String? success}) async {
     setState(() => _acting = true);
     try {
-      await _spotlightRepository.sendConnectionRequest(profile.id);
-      if (mounted) {
-        setState(() => _connection = 'pending');
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Pray & Connect request sent.')));
-      }
+      await action();
+      if (mounted && success != null) _show(success);
     } catch (error) {
-      if (mounted) BackendError.showSnackBar(context, error);
+      if (mounted) _show(BackendError.messageFor(error));
     } finally {
       if (mounted) setState(() => _acting = false);
     }
   }
 
-  void _message() {
-    final profile = _profile;
-    if (profile == null) return;
-    context.push('/chats/${profile.id}');
+  Future<void> _primary() async {
+    final detail = _detail;
+    if (detail == null) return;
+    if (_connection == 'accepted') {
+      context.push('/chats/${detail.profile.id}');
+      return;
+    }
+    await _run(() async {
+      await _spotlight.sendConnectionRequest(detail.profile.id);
+      if (mounted) setState(() => _connection = 'pending');
+      final usage = await _spotlight.fetchConnectUsage().catchError((_) => _usage);
+      if (mounted) setState(() => _usage = usage);
+    }, success: 'Pray & Connect request sent.');
   }
 
-  Future<void> _seekWarmIntro() async {
-    final profile = _profile;
-    if (profile == null) return;
+  Future<void> _toggleSave() async {
+    final detail = _detail;
+    if (detail == null) return;
+    final was = _saved;
+    setState(() => _saved = !was);
     try {
-      await _spotlightRepository.requestWarmIntro(profile.id);
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('A Journey Advisor will reach out soon.')));
+      if (was) {
+        await _spotlight.unsaveMatch(detail.profile.id);
+      } else {
+        await _spotlight.saveMatch(detail.profile.id);
       }
     } catch (error) {
-      if (mounted) BackendError.showSnackBar(context, error);
+      if (mounted) {
+        setState(() => _saved = was);
+        _show(BackendError.messageFor(error));
+      }
     }
   }
 
-  Future<void> _save() async {
-    final profile = _profile;
-    if (profile == null) return;
-    try {
-      await _spotlightRepository.saveMatch(profile.id);
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Saved.')));
-    } catch (error) {
-      if (mounted) BackendError.showSnackBar(context, error);
-    }
+  Future<void> _warmIntro() async {
+    final detail = _detail;
+    if (detail == null || _warmIntroAsked) return;
+    await _run(() async {
+      try {
+        await _spotlight.requestWarmIntro(detail.profile.id);
+      } on AlreadyRequestedException {
+        // Treat as done.
+      }
+      if (mounted) setState(() => _warmIntroAsked = true);
+    }, success: 'A Journey Advisor will call you soon.');
   }
 
-  /// `GET /share?type=member&id=` → the native share sheet. Falls back to
-  /// copying the link if the share sheet can't open.
+  Future<void> _requestExchange() async {
+    final detail = _detail;
+    if (detail == null) return;
+    await _run(() async {
+      await _spotlight.requestPhoneExchange(detail.profile.id);
+      final ex = await _spotlight.phoneExchangeFor(detail.profile.id);
+      if (mounted) setState(() => _exchange = ex ?? {'status': 'pending', 'requester_id': _myProfileId});
+    }, success: 'Contact Exchange requested.');
+  }
+
+  Future<void> _respondExchange(bool accept) async {
+    final detail = _detail;
+    final id = _exchange?['id']?.toString();
+    if (detail == null || id == null) return;
+    await _run(() async {
+      await _spotlight.respondPhoneExchange(id, accept: accept);
+      final ex = await _spotlight.phoneExchangeFor(detail.profile.id);
+      if (mounted) setState(() => _exchange = ex);
+      if (accept) await _load();
+    });
+  }
+
+  Future<void> _withdrawExchange() async {
+    final id = _exchange?['id']?.toString();
+    if (id == null) return;
+    await _run(() async {
+      await _spotlight.revokePhoneExchange(id);
+      if (mounted) setState(() => _exchange = null);
+    });
+  }
+
   Future<void> _share() async {
-    final profile = _profile;
-    if (profile == null) return;
+    final detail = _detail;
+    if (detail == null) return;
     try {
-      final link = await _spotlightRepository.shareLink(profile.id);
+      final link = await _spotlight.shareLink(detail.profile.id);
       final text = [link.text, link.url].where((e) => e.trim().isNotEmpty).join('\n');
       try {
         await Share.share(text, subject: link.title);
       } catch (_) {
         await Clipboard.setData(ClipboardData(text: link.url));
-        if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Share link copied.')));
+        if (mounted) _show('Share link copied.');
       }
     } catch (error) {
-      if (mounted) BackendError.showSnackBar(context, error);
+      if (mounted) _show(BackendError.messageFor(error));
     }
   }
 
-  /// Screen 71 — Share / Report / Block.
   Future<void> _openMenu() async {
     final choice = await showModalBottomSheet<String>(
       context: context,
       backgroundColor: AppColors.ink,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(AppDimens.radiusCard * 2)),
-      ),
       builder: (ctx) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(AppDimens.pageMargin, AppDimens.space3, AppDimens.pageMargin, AppDimens.space3),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Center(
-                child: Container(
-                  width: 40,
-                  height: 4,
-                  decoration: BoxDecoration(color: AppColors.muted.withOpacity(0.5), borderRadius: BorderRadius.circular(2)),
-                ),
-              ),
-              const SizedBox(height: AppDimens.space3),
-              _MenuRow(icon: Icons.ios_share, label: 'Share profile', onTap: () => Navigator.pop(ctx, 'share')),
-              _MenuRow(icon: Icons.flag_outlined, label: 'Report', onTap: () => Navigator.pop(ctx, 'report')),
-              _MenuRow(
-                icon: Icons.block,
-                label: _blocked ? 'Blocked' : 'Block',
-                color: AppColors.alert,
-                onTap: _blocked ? null : () => Navigator.pop(ctx, 'block'),
-              ),
-              const SizedBox(height: AppDimens.space2),
-              TextButton(
-                onPressed: () => Navigator.pop(ctx),
-                child: Text('Cancel', style: AppTextStyles.body(color: AppColors.muted)),
-              ),
-            ],
-          ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.ios_share, color: AppColors.cream),
+              title: Text('Share profile', style: AppTextStyles.body()),
+              onTap: () => Navigator.pop(ctx, 'share'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.flag_outlined, color: AppColors.cream),
+              title: Text('Report', style: AppTextStyles.body()),
+              onTap: () => Navigator.pop(ctx, 'report'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.block, color: AppColors.alert),
+              title: Text('Block', style: AppTextStyles.body(color: AppColors.alert)),
+              onTap: () => Navigator.pop(ctx, 'block'),
+            ),
+            ListTile(
+              title: Text('Cancel', textAlign: TextAlign.center, style: AppTextStyles.body(color: AppColors.muted)),
+              onTap: () => Navigator.pop(ctx),
+            ),
+          ],
         ),
       ),
     );
@@ -256,45 +282,38 @@ class _MemberProfileScreenState extends State<MemberProfileScreen> {
     }
   }
 
-  /// `POST /settings/blocked {action: block}` after a confirm.
   Future<void> _block() async {
-    final profile = _profile;
-    if (profile == null) return;
-    final firstName = (profile.name ?? 'this member').trim().split(' ').first;
+    final p = _detail?.profile;
+    if (p == null) return;
+    final first = (p.name ?? 'this member').trim().split(' ').first;
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: AppColors.ink,
-        title: Text('Block $firstName?', style: AppTextStyles.bodyBold()),
-        content: Text(
-          "They won't be able to see your profile or message you. You can unblock them in Settings.",
-          style: AppTextStyles.secondary(),
-        ),
+        title: Text('Block $first?', style: AppTextStyles.bodyBold()),
+        content: Text("They won't be able to see your profile or message you. You can unblock them in Settings.",
+            style: AppTextStyles.secondary()),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: Text('Block', style: AppTextStyles.bodyBold(color: AppColors.alert)),
-          ),
+          TextButton(onPressed: () => Navigator.pop(ctx, true), child: Text('Block', style: AppTextStyles.bodyBold(color: AppColors.alert))),
         ],
       ),
     );
     if (ok != true) return;
     try {
-      await _settingsRepository.setBlocked(profile.id, blocked: true);
+      await _settings.setBlocked(p.id, blocked: true);
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$firstName is blocked.')));
+      _show('$first is blocked.');
       context.pop();
     } catch (error) {
-      if (mounted) BackendError.showSnackBar(context, error);
+      if (mounted) _show(BackendError.messageFor(error));
     }
   }
 
-  /// `POST /match-report` with an optional "also block" switch.
   Future<void> _report() async {
-    final profile = _profile;
-    if (profile == null) return;
-    final reasons = await _spotlightRepository.reportReasons();
+    final p = _detail?.profile;
+    if (p == null) return;
+    final reasons = await _spotlight.reportReasons();
     if (!mounted) return;
     String? reason;
     bool alsoBlock = false;
@@ -349,470 +368,135 @@ class _MemberProfileScreenState extends State<MemberProfileScreen> {
     detail.dispose();
     if (submitted != true || reason == null) return;
     try {
-      final blocked = await _spotlightRepository.reportMember(profile.id, reason!, detail: text, alsoBlock: alsoBlock);
+      final blocked = await _spotlight.reportMember(p.id, reason!, detail: text, alsoBlock: alsoBlock);
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(blocked ? 'Reported and blocked. Thank you.' : 'Report sent. Thank you.')),
-      );
+      _show(blocked ? 'Reported and blocked. Thank you.' : 'Report sent. Thank you.');
       if (blocked) context.pop();
     } catch (error) {
-      if (mounted) BackendError.showSnackBar(context, error);
+      if (mounted) _show(BackendError.messageFor(error));
     }
   }
 
-  void _openPhoto(int index, List<GalleryPhoto> photos) {
+  void _openMedia(List<GalleryPhoto> items, int index) {
     Navigator.of(context, rootNavigator: true).push(
-      MaterialPageRoute(builder: (_) => _PhotoViewer(photos: photos, initialIndex: index)),
+      MaterialPageRoute(builder: (_) => _MediaViewer(items: items, initialIndex: index)),
     );
+  }
+
+  /// Which section the compact header names.
+  String _section() {
+    double? top(GlobalKey k) {
+      final box = k.currentContext?.findRenderObject() as RenderBox?;
+      return box?.localToGlobal(Offset.zero).dy;
+    }
+
+    final sound = top(_soundKey);
+    final faith = top(_faithKey);
+    if (sound != null && sound < 160) return 'Sound & contact';
+    if (faith != null && faith < 160) return 'Faith & values';
+    return 'Overview';
   }
 
   @override
   Widget build(BuildContext context) {
-    if (_loading) {
-      return const Scaffold(
-        backgroundColor: AppColors.inkDeep,
-        body: Center(child: CircularProgressIndicator(color: AppColors.lime)),
-      );
+    if (_loading && _detail == null) {
+      return const Scaffold(backgroundColor: AppColors.inkDeep, body: Center(child: CircularProgressIndicator(color: AppColors.lime)));
     }
-
-    final profile = _profile;
-    if (profile == null) {
-      return Scaffold(
-        backgroundColor: AppColors.inkDeep,
-        body: SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.all(AppDimens.pageMargin),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                IconButton(
-                  onPressed: () => context.pop(),
-                  icon: const Icon(Icons.chevron_left, color: AppColors.cream),
-                ),
-                const SizedBox(height: AppDimens.space4),
-                Text(_unavailable ? 'Member not available' : "Couldn't load this profile.", style: AppTextStyles.displaySmall()),
-                const SizedBox(height: AppDimens.space2),
-                Text(
-                  _unavailable
-                      ? 'This profile has been hidden, suspended or blocked.'
-                      : 'Check your connection and try again.',
-                  style: AppTextStyles.secondary(),
-                ),
-                const SizedBox(height: AppDimens.space4),
-                if (_unavailable)
-                  SecondaryButton(label: 'Back', onPressed: () => context.pop())
-                else
-                  SecondaryButton(label: 'Try again', onPressed: _load),
-              ],
-            ),
-          ),
-        ),
-      );
-    }
-
     final detail = _detail;
-    final firstName = (profile.name ?? 'Member').trim().split(' ').first;
-    final percent = widget.matchPercent ?? detail?.percent;
-    final subline = [
-      profile.location,
-      profile.denomination,
-    ].whereType<String>().where((e) => e.trim().isNotEmpty).join(' · ');
+    if (detail == null) return _unavailableView();
 
-    String? join(List<String?> parts) {
-      final v = parts.whereType<String>().where((e) => e.trim().isNotEmpty).join(' · ');
-      return v.isEmpty ? null : v;
-    }
-
-    List<(String, String)> facts(List<(String, String?)> rows) =>
-        rows.where((f) => (f.$2 ?? '').trim().isNotEmpty).map((f) => (f.$1, f.$2!.trim())).toList();
-
-    final aboutFacts = facts([
-      ('Age', profile.age?.toString()),
-      ('Location', profile.location),
-      ('Profession', profile.profession),
-      ('Education', profile.education),
-      ('Genotype', profile.genotype),
-    ]);
-    final faithFacts = facts([
-      ('Denomination', profile.denomination),
-      ('Faith commitment', profile.faithLevel),
-      ('Church role', profile.churchRole),
-      ('Practices', profile.practices.isEmpty ? null : profile.practices.join(', ')),
-    ]);
-    final relationshipFacts = facts([
-      ('Praying for', profile.goal),
-      ('Timeline', profile.timeline),
-      ('Love language', profile.loveLanguage),
-      ('Accountability', profile.accountability),
-      ('Approach', profile.approach),
-      ('Marital status', profile.maritalStatus),
-      ('Children', detail?.sharedAnswers['children']?.toString()),
-    ]);
-
-    final photos = _gallery.where((m) => !m.isVideo).toList();
-    final videos = _gallery.where((m) => m.isVideo).toList();
-    final heroPhotos = photos.isNotEmpty
-        ? photos.map((p) => p.storagePath).toList()
-        : [if ((profile.photoUrl ?? '').isNotEmpty) profile.photoUrl!];
-    final why = detail?.whyYouMatch ?? const <(String, String)>[];
-    final topInset = MediaQuery.of(context).padding.top;
-    final about = (profile.headline ?? '').trim();
-    final quote = (profile.quote ?? '').trim();
+    final p = detail.profile;
+    final first = (p.name ?? 'Member').trim().split(' ').first;
+    final title = '$first${p.age != null ? ', ${p.age}' : ''}';
+    final showCompact = _offset > _heroHeight - 80;
 
     return Scaffold(
       backgroundColor: AppColors.inkDeep,
-      body: RefreshIndicator(
-        color: AppColors.lime,
-        onRefresh: _load,
-        child: SingleChildScrollView(
-          physics: const AlwaysScrollableScrollPhysics(),
+      body: Stack(
+        children: [
+          RefreshIndicator(
+            color: AppColors.lime,
+            onRefresh: _load,
+            child: CustomScrollView(
+              controller: _scroll,
+              physics: const AlwaysScrollableScrollPhysics(),
+              slivers: [
+                SliverToBoxAdapter(child: _hero(detail, title)),
+                SliverPadding(
+                  padding: const EdgeInsets.fromLTRB(AppDimens.pageMargin, AppDimens.space5, AppDimens.pageMargin, 120),
+                  sliver: SliverList(
+                    delegate: SliverChildListDelegate([
+                      ..._overview(detail),
+                      KeyedSubtree(key: _faithKey, child: const SizedBox.shrink()),
+                      ..._faith(detail),
+                      KeyedSubtree(key: _soundKey, child: const SizedBox.shrink()),
+                      ..._soundAndContact(detail, first),
+                    ]),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          // Compact header once the photo has scrolled away (09, 10).
+          if (showCompact)
+            Positioned(
+              top: 0,
+              left: 0,
+              right: 0,
+              child: Container(
+                color: AppColors.inkDeep,
+                child: SafeArea(
+                  bottom: false,
+                  child: Container(
+                    height: 60,
+                    margin: const EdgeInsets.symmetric(horizontal: AppDimens.pageMargin),
+                    decoration: BoxDecoration(border: Border(bottom: BorderSide(color: AppColors.cardBorderDark))),
+                    child: Row(
+                      children: [
+                        IconButton(
+                          padding: EdgeInsets.zero,
+                          onPressed: () => context.pop(),
+                          icon: const Icon(Icons.chevron_left, color: AppColors.cream, size: 28),
+                        ),
+                        Flexible(child: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis, style: AppTextStyles.displaySmall().copyWith(fontSize: 22))),
+                        if (p.isVerified) ...[
+                          const SizedBox(width: 8),
+                          const Icon(Icons.check_circle_outline, color: AppColors.lime, size: 20),
+                        ],
+                        const Spacer(),
+                        Text(_section(), style: AppTextStyles.body(color: AppColors.muted).copyWith(fontSize: 13)),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          // Bottom bar: Pray & Connect / Save.
+          Positioned(left: 0, right: 0, bottom: 0, child: _bottomBar(detail)),
+        ],
+      ),
+    );
+  }
+
+  Widget _unavailableView() {
+    return Scaffold(
+      backgroundColor: AppColors.inkDeep,
+      body: SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(AppDimens.pageMargin),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              // 67 — photo carousel.
-              SizedBox(
-                height: 380 + topInset,
-                child: Stack(
-                  children: [
-                    Positioned.fill(
-                      child: heroPhotos.isEmpty
-                          ? Container(
-                              color: _tileFill,
-                              alignment: Alignment.center,
-                              child: Text(
-                                firstName.isEmpty ? '?' : firstName[0].toUpperCase(),
-                                style: AppTextStyles.displayLarge(color: _tileLetter).copyWith(fontSize: 150, height: 1),
-                              ),
-                            )
-                          : PageView.builder(
-                              controller: _pageController,
-                              itemCount: heroPhotos.length,
-                              onPageChanged: (i) => setState(() => _page = i),
-                              itemBuilder: (context, i) => GestureDetector(
-                                onTap: photos.isEmpty ? null : () => _openPhoto(i, photos),
-                                child: MemberAvatar(
-                                  storagePath: heroPhotos[i],
-                                  bucket: photos.isEmpty ? AppConfig.bucketProfilePhotos : AppConfig.bucketProfileMedia,
-                                ),
-                              ),
-                            ),
-                    ),
-                    // Gradient so the white controls and dots read on any photo.
-                    Positioned.fill(
-                      child: IgnorePointer(
-                        child: DecoratedBox(
-                          decoration: BoxDecoration(
-                            gradient: LinearGradient(
-                              begin: Alignment.topCenter,
-                              end: Alignment.bottomCenter,
-                              colors: [Colors.black.withOpacity(0.45), Colors.transparent, Colors.transparent, AppColors.inkDeep],
-                              stops: const [0, 0.25, 0.7, 1],
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                    Positioned(
-                      top: topInset + AppDimens.space1,
-                      left: AppDimens.space2,
-                      child: IconButton(
-                        onPressed: () => context.pop(),
-                        icon: const Icon(Icons.chevron_left, color: AppColors.cream, size: 28),
-                      ),
-                    ),
-                    Positioned(
-                      top: topInset + AppDimens.space1,
-                      right: AppDimens.space2,
-                      child: IconButton(
-                        tooltip: 'More',
-                        onPressed: _openMenu,
-                        icon: const Icon(Icons.more_horiz, color: AppColors.cream, size: 26),
-                      ),
-                    ),
-                    if (heroPhotos.length > 1)
-                      Positioned(
-                        top: topInset + AppDimens.space2,
-                        left: 0,
-                        right: 0,
-                        child: IgnorePointer(
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 64),
-                            child: Row(
-                              children: [
-                                for (var i = 0; i < heroPhotos.length; i++) ...[
-                                  if (i > 0) const SizedBox(width: 4),
-                                  Expanded(
-                                    child: Container(
-                                      height: 3,
-                                      decoration: BoxDecoration(
-                                        color: i == _page ? AppColors.cream : AppColors.cream.withOpacity(0.35),
-                                        borderRadius: BorderRadius.circular(2),
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                              ],
-                            ),
-                          ),
-                        ),
-                      ),
-                    if (percent != null)
-                      Positioned(
-                        right: AppDimens.pageMargin,
-                        bottom: AppDimens.space4,
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: AppDimens.space3, vertical: AppDimens.space1),
-                          decoration: BoxDecoration(
-                            color: AppColors.lime,
-                            borderRadius: BorderRadius.circular(AppDimens.radiusPill),
-                          ),
-                          child: Text('$percent% match', style: AppTextStyles.bodyBold(color: AppColors.ink)),
-                        ),
-                      ),
-                  ],
-                ),
+              IconButton(onPressed: () => context.pop(), icon: const Icon(Icons.chevron_left, color: AppColors.cream)),
+              const SizedBox(height: AppDimens.space4),
+              Text(_unavailable ? 'Member not available' : "Couldn't load this profile.", style: AppTextStyles.displaySmall()),
+              const SizedBox(height: AppDimens.space2),
+              Text(
+                _unavailable ? 'This profile has been hidden, put on hold or blocked.' : 'Check your connection and try again.',
+                style: AppTextStyles.secondary(),
               ),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: AppDimens.pageMargin),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Flexible(
-                          child: Text(
-                            '${profile.name ?? 'Member'}${profile.age != null ? ', ${profile.age}' : ''}',
-                            style: AppTextStyles.displaySmall().copyWith(fontSize: 26),
-                          ),
-                        ),
-                        if (profile.isVerified) ...[
-                          const SizedBox(width: AppDimens.space2),
-                          const Icon(Icons.verified, color: AppColors.lime, size: 20),
-                        ],
-                      ],
-                    ),
-                    const SizedBox(height: AppDimens.space1),
-                    if (subline.isNotEmpty) Text(subline, style: AppTextStyles.secondary()),
-                    if (about.isNotEmpty) ...[
-                      const SizedBox(height: AppDimens.space2),
-                      Text(about, style: AppTextStyles.body().copyWith(fontSize: 13, height: 1.4)),
-                    ],
-                    if (_blocked) ...[
-                      const SizedBox(height: AppDimens.space3),
-                      Container(
-                        width: double.infinity,
-                        padding: const EdgeInsets.all(AppDimens.space3),
-                        decoration: BoxDecoration(
-                          color: AppColors.cardFillDark,
-                          borderRadius: BorderRadius.circular(AppDimens.radiusCard),
-                          border: Border.all(color: AppColors.muted, width: AppDimens.borderWidth),
-                        ),
-                        child: Text("You and this member can't connect right now.", style: AppTextStyles.secondary()),
-                      ),
-                    ],
-                    const SizedBox(height: AppDimens.space4),
-                    Row(
-                      children: [
-                        Expanded(
-                          flex: 3,
-                          child: PrimaryButton(
-                            label: _acting
-                                ? 'SENDING...'
-                                : _connection == 'accepted'
-                                    ? 'CONNECTED'
-                                    : _connection == 'pending'
-                                        ? 'REQUEST SENT'
-                                        : 'PRAY & CONNECT',
-                            onPressed: _acting || _blocked || _connection != 'none' ? null : _prayAndConnect,
-                          ),
-                        ),
-                        const SizedBox(width: AppDimens.space2),
-                        Expanded(
-                          flex: 2,
-                          child: _canMessage
-                              ? SecondaryButton(label: 'MESSAGE', onPressed: _message)
-                              : SecondaryButton(label: 'SAVE', onPressed: _save),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: AppDimens.space3),
-                    AppCard(
-                      active: true,
-                      onTap: _seekWarmIntro,
-                      child: Row(
-                        children: [
-                          const Icon(Icons.star_border, color: AppColors.lime, size: 22),
-                          const SizedBox(width: AppDimens.space3),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text('Seek warm intro', style: AppTextStyles.bodyBold(color: AppColors.lime)),
-                                const SizedBox(height: 2),
-                                Text(
-                                  'A journey advisor will call you, then arrange the introduction.',
-                                  style: AppTextStyles.secondary(color: AppColors.cream.withOpacity(0.75)).copyWith(fontSize: 11.5),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-
-                    // 67 — Why you match.
-                    if (why.isNotEmpty) ...[
-                      const SizedBox(height: AppDimens.space6),
-                      _SectionTitle('Why you match'),
-                      const SizedBox(height: AppDimens.space2),
-                      for (final w in why)
-                        Padding(
-                          padding: const EdgeInsets.only(bottom: AppDimens.space2),
-                          child: Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              const Padding(
-                                padding: EdgeInsets.only(top: 2),
-                                child: Icon(Icons.check, size: 15, color: AppColors.lime),
-                              ),
-                              const SizedBox(width: AppDimens.space2),
-                              Expanded(
-                                child: Text.rich(
-                                  TextSpan(children: [
-                                    TextSpan(text: '${w.$1}: ', style: AppTextStyles.bodyBold()),
-                                    TextSpan(text: w.$2, style: AppTextStyles.body()),
-                                  ]),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                    ],
-
-                    // 68 — About / Faith / Relationship.
-                    if (aboutFacts.isNotEmpty || quote.isNotEmpty) ...[
-                      const SizedBox(height: AppDimens.space6),
-                      _SectionTitle('About $firstName'),
-                      if (quote.isNotEmpty) ...[
-                        const SizedBox(height: AppDimens.space2),
-                        Text(
-                          quote,
-                          style: AppTextStyles.body(color: AppColors.muted).copyWith(fontStyle: FontStyle.italic, height: 1.45),
-                        ),
-                      ],
-                      const SizedBox(height: AppDimens.space2),
-                      for (final f in aboutFacts) _FactRow(label: f.$1, value: f.$2),
-                    ],
-                    if (faithFacts.isNotEmpty) ...[
-                      const SizedBox(height: AppDimens.space5),
-                      _SectionTitle('Faith'),
-                      const SizedBox(height: AppDimens.space2),
-                      for (final f in faithFacts) _FactRow(label: f.$1, value: f.$2),
-                    ],
-                    if (relationshipFacts.isNotEmpty) ...[
-                      const SizedBox(height: AppDimens.space5),
-                      _SectionTitle('Relationship'),
-                      const SizedBox(height: AppDimens.space2),
-                      for (final f in relationshipFacts) _FactRow(label: f.$1, value: f.$2),
-                    ],
-
-                    // 69 — Values & interests, shared ones highlighted.
-                    for (final group in [
-                      ('Core values', profile.values, 'core_values'),
-                      ('Interests', profile.interests, 'interests'),
-                      ('Traits', profile.traits, 'traits'),
-                      ('Lifestyle', profile.lifestyle, 'lifestyle'),
-                    ])
-                      if (group.$2.isNotEmpty) ...[
-                        const SizedBox(height: AppDimens.space5),
-                        _SectionTitle(group.$1),
-                        const SizedBox(height: AppDimens.space3),
-                        _ChipGroup(values: group.$2, shared: detail?.sharedValuesFor(group.$3) ?? const {}),
-                      ],
-                    if (detail != null && detail.sharedAnswers.isNotEmpty) ...[
-                      const SizedBox(height: AppDimens.space2),
-                      Row(
-                        children: [
-                          Container(
-                            width: 10,
-                            height: 10,
-                            decoration: BoxDecoration(
-                              color: AppColors.cardFillActive,
-                              border: Border.all(color: AppColors.lime),
-                              borderRadius: BorderRadius.circular(5),
-                            ),
-                          ),
-                          const SizedBox(width: AppDimens.space1),
-                          Text('You share these', style: AppTextStyles.secondary()),
-                        ],
-                      ),
-                    ],
-
-                    // 70 — Photos & intro video.
-                    const SizedBox(height: AppDimens.space6),
-                    _SectionTitle('Photos'),
-                    const SizedBox(height: AppDimens.space3),
-                    _GalleryGrid(photos: photos, onOpen: (i) => _openPhoto(i, photos)),
-                    if (videos.isNotEmpty) ...[
-                      const SizedBox(height: AppDimens.space4),
-                      _SectionTitle('Intro video'),
-                      const SizedBox(height: AppDimens.space3),
-                      _VideoTile(video: videos.first),
-                    ],
-
-                    // 70 — tier-gated contact.
-                    const SizedBox(height: AppDimens.space6),
-                    _SectionTitle('Contact'),
-                    const SizedBox(height: AppDimens.space2),
-                    _ContactRow(
-                      icon: Icons.camera_alt_outlined,
-                      label: 'Instagram',
-                      value: profile.instagram,
-                      lockedHint: 'Silver plan or connect to see',
-                    ),
-                    _ContactRow(
-                      icon: Icons.mail_outline,
-                      label: 'Email',
-                      value: profile.contactEmail,
-                      lockedHint: 'Silver plan or connect to see',
-                    ),
-                    _ContactRow(
-                      icon: Icons.phone_outlined,
-                      label: 'Phone',
-                      value: profile.phone,
-                      lockedHint: 'Gold plan to see',
-                    ),
-                    _ContactRow(
-                      icon: Icons.chat_outlined,
-                      label: 'WhatsApp',
-                      value: profile.whatsapp,
-                      lockedHint: 'Gold plan to see',
-                    ),
-                    if ((detail?.sharedPhone ?? '').isNotEmpty)
-                      _ContactRow(
-                        icon: Icons.handshake_outlined,
-                        label: 'Shared number',
-                        value: detail!.sharedPhone,
-                        lockedHint: '',
-                      ),
-                    if (profile.instagram == null ||
-                        profile.contactEmail == null ||
-                        profile.phone == null ||
-                        profile.whatsapp == null) ...[
-                      const SizedBox(height: AppDimens.space3),
-                      Align(
-                        alignment: Alignment.centerLeft,
-                        child: TextButton.icon(
-                          onPressed: () => context.push('/profile/membership'),
-                          icon: const Icon(Icons.lock_open, size: 16, color: AppColors.lime),
-                          label: Text('Unlock contact details', style: AppTextStyles.bodyBold(color: AppColors.lime)),
-                        ),
-                      ),
-                    ],
-                    const SizedBox(height: AppDimens.space8),
-                  ],
-                ),
-              ),
+              const SizedBox(height: AppDimens.space4),
+              SecondaryButton(label: _unavailable ? 'Back' : 'Try again', onPressed: _unavailable ? () => context.pop() : _load),
             ],
           ),
         ),
@@ -820,246 +504,575 @@ class _MemberProfileScreenState extends State<MemberProfileScreen> {
     );
   }
 
-  static const _tileFill = Color(0xFF262D0F);
-  static const _tileLetter = Color(0xFF7A8159);
-}
+  static const _heroFill = Color(0xFF242A10);
+  static const _letter = Color(0xFF6E735C);
 
-class _SectionTitle extends StatelessWidget {
-  const _SectionTitle(this.text);
-  final String text;
+  Widget _hero(MemberProfileDetail d, String title) {
+    final p = d.profile;
+    final photos = d.media.where((m) => !m.isVideo).toList();
+    final heroSource = photos.isNotEmpty ? photos.first.storagePath : p.photoUrl;
+    final percent = widget.matchPercent ?? d.percent;
+    final topInset = MediaQuery.of(context).padding.top;
+    final first = (p.name ?? '?').trim();
+    return SizedBox(
+      height: _heroHeight + topInset,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          if ((heroSource ?? '').isNotEmpty)
+            GestureDetector(
+              onTap: photos.isEmpty ? null : () => _openMedia(d.media, 0),
+              child: MemberAvatar(
+                storagePath: heroSource,
+                bucket: photos.isNotEmpty ? AppConfig.bucketProfileMedia : AppConfig.bucketProfilePhotos,
+              ),
+            )
+          else
+            Container(
+              color: _heroFill,
+              alignment: const Alignment(0, -0.2),
+              child: Text(first.isEmpty ? '?' : first[0].toUpperCase(), style: AppTextStyles.displayLarge(color: _letter).copyWith(fontSize: 200, height: 1)),
+            ),
+          const DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [Color(0x66000000), Colors.transparent, Colors.transparent, Color(0xCC111407)],
+                stops: [0, 0.2, 0.6, 1],
+              ),
+            ),
+          ),
+          Positioned(
+            top: topInset + AppDimens.space2,
+            left: AppDimens.space2,
+            child: IconButton(onPressed: () => context.pop(), icon: const Icon(Icons.chevron_left, color: AppColors.cream, size: 30)),
+          ),
+          Positioned(
+            top: topInset + AppDimens.space2,
+            right: AppDimens.space2,
+            child: IconButton(onPressed: _openMenu, icon: const Icon(Icons.more_horiz, color: AppColors.cream, size: 30)),
+          ),
+          if (percent != null)
+            Positioned(
+              right: AppDimens.pageMargin,
+              bottom: 120,
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: AppDimens.space4, vertical: AppDimens.space3),
+                decoration: BoxDecoration(color: Colors.black.withOpacity(0.85), border: Border.all(color: AppColors.cream.withOpacity(0.2))),
+                child: Column(
+                  children: [
+                    Text('$percent%', style: AppTextStyles.displaySmall(color: AppColors.lime).copyWith(fontSize: 28)),
+                    Text('MATCH', style: AppTextStyles.label(color: AppColors.cream).copyWith(fontSize: 9.5)),
+                  ],
+                ),
+              ),
+            ),
+          Positioned(
+            left: AppDimens.pageMargin,
+            right: AppDimens.pageMargin,
+            bottom: AppDimens.space5,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Flexible(child: Text(title, style: AppTextStyles.displayMedium().copyWith(fontSize: 38))),
+                    if (p.isVerified) ...[
+                      const SizedBox(width: 10),
+                      const Icon(Icons.check_circle_outline, color: AppColors.lime, size: 24),
+                    ],
+                  ],
+                ),
+                const SizedBox(height: 4),
+                Row(
+                  children: [
+                    const Icon(Icons.location_on_outlined, size: 18, color: AppColors.lime),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        [p.location, p.denomination].whereType<String>().where((e) => e.trim().isNotEmpty).join(' · '),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: AppTextStyles.body().copyWith(fontSize: 14.5),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 
-  @override
-  Widget build(BuildContext context) => Text(text, style: AppTextStyles.displaySmall().copyWith(fontSize: 19));
-}
+  static const _months = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 
-class _MenuRow extends StatelessWidget {
-  const _MenuRow({required this.icon, required this.label, required this.onTap, this.color = AppColors.cream});
-  final IconData icon;
-  final String label;
-  final VoidCallback? onTap;
-  final Color color;
-
-  @override
-  Widget build(BuildContext context) {
-    return InkWell(
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.symmetric(vertical: AppDimens.space3),
-        decoration: BoxDecoration(border: Border(bottom: BorderSide(color: AppColors.cardBorderDark))),
-        child: Row(
-          children: [
-            Icon(icon, size: 20, color: onTap == null ? AppColors.muted : color),
-            const SizedBox(width: AppDimens.space3),
-            Text(label, style: AppTextStyles.body(color: onTap == null ? AppColors.muted : color).copyWith(fontSize: 14)),
+  List<Widget> _overview(MemberProfileDetail d) {
+    final p = d.profile;
+    final headline = (p.headline ?? '').trim();
+    final quote = (p.quote ?? '').trim();
+    final shared = d.sharedList.take(8).toList();
+    final media = d.media;
+    return [
+      if (headline.isNotEmpty) ...[
+        Text(headline, style: AppTextStyles.body().copyWith(fontSize: 15, height: 1.45)),
+        const SizedBox(height: AppDimens.space4),
+      ],
+      if (quote.isNotEmpty) ...[
+        IntrinsicHeight(
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Container(width: 2, color: AppColors.lime.withOpacity(0.5)),
+              const SizedBox(width: AppDimens.space4),
+              Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 2),
+                  child: Text('“$quote”', style: AppTextStyles.body().copyWith(fontSize: 15, height: 1.5)),
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: AppDimens.space5),
+      ],
+      if (p.createdAt != null) ...[
+        Text('MEMBER SINCE ${_months[p.createdAt!.month - 1].toUpperCase()} ${p.createdAt!.year}', style: AppTextStyles.label(color: AppColors.muted)),
+        const SizedBox(height: AppDimens.space5),
+      ],
+      if (shared.isNotEmpty) ...[
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.all(AppDimens.space5),
+          decoration: BoxDecoration(color: AppColors.cardFillDark, border: Border.all(color: AppColors.cardBorderDark)),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  const Icon(Icons.auto_awesome_outlined, size: 18, color: AppColors.lime),
+                  const SizedBox(width: AppDimens.space2),
+                  Text('YOU BOTH SHARE', style: AppTextStyles.label(color: AppColors.lime)),
+                ],
+              ),
+              const SizedBox(height: AppDimens.space4),
+              Wrap(
+                spacing: AppDimens.space2,
+                runSpacing: AppDimens.space2,
+                children: [for (final s in shared) _Chip(label: s, highlighted: true)],
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: AppDimens.space6),
+      ],
+      Row(
+        children: [
+          Expanded(child: Text('PHOTOS & INTRO VIDEO', style: AppTextStyles.label(color: AppColors.muted))),
+          if (media.length > 3)
+            GestureDetector(
+              onTap: () => _openMedia(media, 0),
+              child: Text('See all ${media.length}', style: AppTextStyles.bodyBold(color: AppColors.lime)),
+            ),
+        ],
+      ),
+      const SizedBox(height: AppDimens.space3),
+      Row(
+        children: [
+          for (var i = 0; i < 3; i++) ...[
+            if (i > 0) const SizedBox(width: AppDimens.space2),
+            Expanded(
+              child: AspectRatio(
+                aspectRatio: 1,
+                child: i < media.length
+                    ? GestureDetector(
+                        onTap: () => _openMedia(media, i),
+                        child: Stack(
+                          fit: StackFit.expand,
+                          children: [
+                            media[i].isVideo
+                                ? Container(color: _heroFill)
+                                : MemberAvatar(storagePath: media[i].storagePath),
+                            if (media[i].isVideo)
+                              const Center(child: Icon(Icons.play_circle_outline, color: AppColors.lime, size: 44)),
+                          ],
+                        ),
+                      )
+                    : Container(
+                        color: _heroFill,
+                        alignment: Alignment.center,
+                        child: Text(((p.name ?? '?').trim().isEmpty ? '?' : (p.name ?? '?').trim()[0]).toUpperCase(),
+                            style: AppTextStyles.displayLarge(color: _letter).copyWith(fontSize: 54)),
+                      ),
+              ),
+            ),
           ],
+        ],
+      ),
+      const SizedBox(height: AppDimens.space8),
+      Center(child: Text('Scroll for faith, values and sound', style: AppTextStyles.body(color: AppColors.muted).copyWith(fontSize: 13))),
+      const Center(child: Icon(Icons.keyboard_arrow_down, color: AppColors.muted)),
+      const SizedBox(height: AppDimens.space6),
+    ];
+  }
+
+  List<Widget> _faith(MemberProfileDetail d) {
+    final p = d.profile;
+    final rows = <(String, String?)>[
+      ('FAITH JOURNEY', p.faithLevel),
+      ('CHURCH INVOLVEMENT', p.churchRole),
+      ('ACCOUNTABILITY', p.accountability),
+      ('HERE FOR', p.goal),
+      ('MARRIAGE TIMELINE', p.timeline),
+      ('DATING APPROACH', p.approach),
+      ('LOVE LANGUAGE', p.loveLanguage),
+      ('PROFESSION', p.profession),
+      ('EDUCATION', p.education),
+      ('MARITAL STATUS', p.maritalStatus),
+      ('GENOTYPE', p.genotype),
+    ].where((r) => (r.$2 ?? '').trim().isNotEmpty).map((r) => (r.$1, r.$2!.trim())).toList();
+    final sharedLower = d.sharedList.map((e) => e.toLowerCase()).toSet();
+    final groups = <(String, List<String>)>[
+      ('CORE VALUES', p.values),
+      ('FAITH PRACTICES', p.practices),
+      ('INTERESTS', p.interests),
+      ('PERSONALITY', p.traits),
+      ('LIFESTYLE', p.lifestyle),
+    ].where((g) => g.$2.isNotEmpty).toList();
+    return [
+      Divider(color: AppColors.cardBorderDark, height: 1),
+      if (rows.isNotEmpty) ...[
+        const SizedBox(height: AppDimens.space6),
+        Text('Faith & intentions', style: AppTextStyles.displaySmall().copyWith(fontSize: 26)),
+        const SizedBox(height: AppDimens.space5),
+        LayoutBuilder(builder: (context, c) {
+          final w = (c.maxWidth - AppDimens.space4) / 2;
+          return Wrap(
+            spacing: AppDimens.space4,
+            runSpacing: AppDimens.space5,
+            children: [
+              for (final r in rows)
+                SizedBox(
+                  width: w,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(r.$1, style: AppTextStyles.label(color: AppColors.muted).copyWith(fontSize: 10)),
+                      const SizedBox(height: 4),
+                      Text(r.$2, style: AppTextStyles.body().copyWith(fontSize: 15.5)),
+                    ],
+                  ),
+                ),
+            ],
+          );
+        }),
+        const SizedBox(height: AppDimens.space6),
+        Divider(color: AppColors.cardBorderDark, height: 1),
+      ],
+      if (groups.isNotEmpty) ...[
+        const SizedBox(height: AppDimens.space6),
+        Text('What makes them, them', style: AppTextStyles.displaySmall().copyWith(fontSize: 26)),
+        for (final g in groups) ...[
+          const SizedBox(height: AppDimens.space5),
+          Text(g.$1, style: AppTextStyles.label(color: AppColors.muted).copyWith(fontSize: 10)),
+          const SizedBox(height: AppDimens.space3),
+          Wrap(
+            spacing: AppDimens.space2,
+            runSpacing: AppDimens.space2,
+            children: [for (final v in g.$2) _Chip(label: v, highlighted: sharedLower.contains(v.toLowerCase()))],
+          ),
+        ],
+        const SizedBox(height: AppDimens.space6),
+      ],
+    ];
+  }
+
+  List<Widget> _soundAndContact(MemberProfileDetail d, String first) {
+    final p = d.profile;
+    final hasSound = p.soundGenres.isNotEmpty ||
+        p.soundArtists.isNotEmpty ||
+        (p.soundSignature ?? '').trim().isNotEmpty ||
+        (p.soundMood ?? '').trim().isNotEmpty;
+    return [
+      if (hasSound) ...[
+        Divider(color: AppColors.cardBorderDark, height: 1),
+        const SizedBox(height: AppDimens.space6),
+        Text('Their sound', style: AppTextStyles.displaySmall().copyWith(fontSize: 26)),
+        if (p.soundGenres.isNotEmpty) ...[
+          const SizedBox(height: AppDimens.space4),
+          Text('WORSHIP GENRES', style: AppTextStyles.label(color: AppColors.muted).copyWith(fontSize: 10)),
+          const SizedBox(height: AppDimens.space3),
+          Wrap(spacing: AppDimens.space2, runSpacing: AppDimens.space2, children: [for (final g in p.soundGenres) _Chip(label: g)]),
+        ],
+        if (p.soundArtists.isNotEmpty) ...[
+          const SizedBox(height: AppDimens.space5),
+          Text('ARTISTS ON REPEAT', style: AppTextStyles.label(color: AppColors.muted).copyWith(fontSize: 10)),
+          const SizedBox(height: AppDimens.space3),
+          Wrap(spacing: AppDimens.space2, runSpacing: AppDimens.space2, children: [for (final a in p.soundArtists) _Chip(label: a)]),
+        ],
+        if ((p.soundSignature ?? '').trim().isNotEmpty || (p.soundMood ?? '').trim().isNotEmpty) ...[
+          const SizedBox(height: AppDimens.space5),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if ((p.soundSignature ?? '').trim().isNotEmpty)
+                Expanded(child: _Fact(label: 'SIGNATURE SONG', value: '“${p.soundSignature!.trim()}”')),
+              if ((p.soundMood ?? '').trim().isNotEmpty) Expanded(child: _Fact(label: 'LISTENS FOR', value: p.soundMood!.trim())),
+            ],
+          ),
+        ],
+        const SizedBox(height: AppDimens.space6),
+      ],
+      Divider(color: AppColors.cardBorderDark, height: 1),
+      const SizedBox(height: AppDimens.space6),
+      Text('Contact', style: AppTextStyles.displaySmall().copyWith(fontSize: 26)),
+      const SizedBox(height: AppDimens.space4),
+      ..._contactRows(d),
+      _exchangeCard(d),
+      const SizedBox(height: AppDimens.space4),
+      GestureDetector(
+        onTap: _warmIntro,
+        child: Container(
+          width: double.infinity,
+          padding: const EdgeInsets.all(AppDimens.space5),
+          decoration: BoxDecoration(color: const Color(0xFF15190A), border: Border.all(color: AppColors.lime, width: 1.5)),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Icon(Icons.star_border, color: AppColors.lime, size: 28),
+              const SizedBox(width: AppDimens.space4),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(_warmIntroAsked ? 'Warm intro requested' : 'Seek warm intro',
+                        style: AppTextStyles.bodyBold(color: AppColors.lime).copyWith(fontSize: 19)),
+                    const SizedBox(height: 4),
+                    Text(
+                      'A journey advisor will call you, then arrange the introduction.',
+                      style: AppTextStyles.body(color: AppColors.lime.withOpacity(0.85)).copyWith(fontSize: 13.5, height: 1.4),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+      const SizedBox(height: AppDimens.space6),
+      GestureDetector(
+        onTap: _openMenu,
+        child: Text(
+          'Block or report $first',
+          style: AppTextStyles.body(color: AppColors.muted).copyWith(fontSize: 14, decoration: TextDecoration.underline),
+        ),
+      ),
+    ];
+  }
+
+  List<Widget> _contactRows(MemberProfileDetail d) {
+    final p = d.profile;
+    Widget lockRow(String text) => Container(
+          width: double.infinity,
+          margin: const EdgeInsets.only(bottom: AppDimens.space2),
+          padding: const EdgeInsets.all(AppDimens.space3),
+          decoration: BoxDecoration(border: Border.all(color: AppColors.cardBorderDark)),
+          child: Row(
+            children: [
+              const Icon(Icons.lock_outline, size: 16, color: AppColors.muted),
+              const SizedBox(width: AppDimens.space3),
+              Expanded(child: Text(text, style: AppTextStyles.body(color: AppColors.muted).copyWith(fontSize: 13))),
+              TextButton(
+                onPressed: () => context.push('/profile/membership'),
+                child: Text('Upgrade', style: AppTextStyles.bodyBold(color: AppColors.lime)),
+              ),
+            ],
+          ),
+        );
+    Widget valueRow(String label, String value) => Padding(
+          padding: const EdgeInsets.only(bottom: AppDimens.space3),
+          child: _Fact(label: label, value: value, selectable: true),
+        );
+    final shared = d.sharedPhone ?? p.sharedPhone;
+    return [
+      if (!d.contactUnlocked)
+        lockRow('Instagram and email unlock on Silver and above.')
+      else ...[
+        if ((p.instagram ?? '').isNotEmpty) valueRow('INSTAGRAM', p.instagram!),
+        if ((p.contactEmail ?? '').isNotEmpty) valueRow('EMAIL', p.contactEmail!),
+      ],
+      if (!d.phoneUnlocked)
+        lockRow('Phone and WhatsApp numbers are available to Gold and Platinum members.')
+      else ...[
+        if ((p.phone ?? '').isNotEmpty) valueRow('PHONE', p.phone!),
+        if ((p.whatsapp ?? '').isNotEmpty) valueRow('WHATSAPP', p.whatsapp!),
+      ],
+      if ((shared ?? '').isNotEmpty) valueRow('SHARED NUMBER', shared!),
+      const SizedBox(height: AppDimens.space2),
+    ];
+  }
+
+  /// v3.6 §4.5 Contact Exchange card.
+  Widget _exchangeCard(MemberProfileDetail d) {
+    final ex = _exchange;
+    final status = ex?['status']?.toString();
+    final askedByMe = ex != null && _myProfileId != null && ex['requester_id']?.toString() == _myProfileId;
+    final theirPhone = (ex?['their_phone'] ?? ex?['their_whatsapp'])?.toString();
+
+    Widget action;
+    if (status == 'accepted') {
+      action = Text(
+        (theirPhone ?? d.sharedPhone ?? '').isNotEmpty ? 'Numbers shared: ${theirPhone ?? d.sharedPhone}' : 'Numbers shared.',
+        style: AppTextStyles.bodyBold(color: AppColors.lime),
+      );
+    } else if (status == 'pending' && askedByMe) {
+      action = Row(
+        children: [
+          Expanded(child: Text('Waiting for a reply', style: AppTextStyles.body(color: AppColors.muted))),
+          TextButton(onPressed: _acting ? null : _withdrawExchange, child: Text('Withdraw', style: AppTextStyles.body(color: AppColors.muted))),
+        ],
+      );
+    } else if (status == 'pending') {
+      action = Row(
+        children: [
+          Expanded(child: PrimaryButton(label: 'ACCEPT', onPressed: _acting ? null : () => _respondExchange(true))),
+          const SizedBox(width: AppDimens.space2),
+          Expanded(child: SecondaryButton(label: 'DECLINE', onPressed: _acting ? null : () => _respondExchange(false))),
+        ],
+      );
+    } else if (_connection == 'accepted') {
+      action = SizedBox(
+        width: double.infinity,
+        height: 48,
+        child: OutlinedButton(
+          onPressed: _acting ? null : _requestExchange,
+          style: OutlinedButton.styleFrom(
+            backgroundColor: const Color(0xFF15190A),
+            side: const BorderSide(color: AppColors.lime),
+            shape: const RoundedRectangleBorder(),
+          ),
+          child: Text('REQUEST CONTACT EXCHANGE', style: AppTextStyles.bodyBold(color: AppColors.lime)),
+        ),
+      );
+    } else {
+      action = Text('Available once your Pray & Connect request is accepted.', style: AppTextStyles.secondary().copyWith(fontSize: 12.5));
+    }
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(AppDimens.space5),
+      decoration: BoxDecoration(color: AppColors.cardFillDark, border: Border.all(color: AppColors.cardBorderDark)),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.lock_outline, color: AppColors.lime, size: 22),
+              const SizedBox(width: AppDimens.space3),
+              Text('Contact Exchange', style: AppTextStyles.bodyBold().copyWith(fontSize: 18)),
+            ],
+          ),
+          const SizedBox(height: AppDimens.space3),
+          Text(
+            'Phone, WhatsApp and email are shared only through Contact Exchange, once you both agree.',
+            style: AppTextStyles.body(color: AppColors.cream.withOpacity(0.8)).copyWith(fontSize: 14, height: 1.45),
+          ),
+          const SizedBox(height: AppDimens.space4),
+          action,
+        ],
+      ),
+    );
+  }
+
+  Widget _bottomBar(MemberProfileDetail d) {
+    final String label;
+    final bool enabled;
+    if (d.blocked) {
+      label = 'UNAVAILABLE';
+      enabled = false;
+    } else if (_connection == 'accepted') {
+      label = 'MESSAGE';
+      enabled = true;
+    } else if (_connection == 'pending') {
+      label = 'REQUEST SENT';
+      enabled = false;
+    } else if (_usage.exhausted) {
+      label = 'DAILY LIMIT REACHED';
+      enabled = false;
+    } else {
+      label = _acting ? 'SENDING…' : 'PRAY & CONNECT';
+      enabled = !_acting;
+    }
+    return Container(
+      decoration: BoxDecoration(color: AppColors.inkDeep, border: Border(top: BorderSide(color: AppColors.cardBorderDark))),
+      child: SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(AppDimens.pageMargin, AppDimens.space3, AppDimens.pageMargin, AppDimens.space3),
+          child: Row(
+            children: [
+              Expanded(flex: 2, child: PrimaryButton(label: label, onPressed: enabled ? _primary : null)),
+              const SizedBox(width: AppDimens.space3),
+              Expanded(child: SecondaryButton(label: _saved ? 'SAVED' : 'SAVE', onPressed: _toggleSave)),
+            ],
+          ),
         ),
       ),
     );
   }
 }
 
-/// One "Faith ........ Pentecostal" row with a hairline above it.
-class _FactRow extends StatelessWidget {
-  const _FactRow({required this.label, required this.value});
+class _Chip extends StatelessWidget {
+  const _Chip({required this.label, this.highlighted = false});
   final String label;
-  final String value;
+  final bool highlighted;
 
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding: const EdgeInsets.symmetric(vertical: AppDimens.space3),
-      decoration: BoxDecoration(border: Border(top: BorderSide(color: AppColors.cardBorderDark, width: AppDimens.borderWidth))),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          SizedBox(width: 120, child: Text(label, style: AppTextStyles.secondary())),
-          Expanded(child: Text(value, textAlign: TextAlign.right, style: AppTextStyles.body())),
-        ],
+      padding: const EdgeInsets.symmetric(horizontal: AppDimens.space4, vertical: AppDimens.space3),
+      decoration: BoxDecoration(
+        border: Border.all(color: highlighted ? AppColors.lime.withOpacity(0.6) : AppColors.cream.withOpacity(0.3)),
       ),
+      child: Text(label, style: AppTextStyles.body(color: highlighted ? AppColors.lime : AppColors.cream).copyWith(fontSize: 14.5)),
     );
   }
 }
 
-/// Rounded chips; the ones in [shared] (lower-cased) get the lime
-/// "active" look (screen 69).
-class _ChipGroup extends StatelessWidget {
-  const _ChipGroup({required this.values, required this.shared});
-  final List<String> values;
-  final Set<String> shared;
+class _Fact extends StatelessWidget {
+  const _Fact({required this.label, required this.value, this.selectable = false});
+  final String label;
+  final String value;
+  final bool selectable;
 
   @override
   Widget build(BuildContext context) {
-    return Wrap(
-      spacing: AppDimens.space2,
-      runSpacing: AppDimens.space2,
+    final style = AppTextStyles.body().copyWith(fontSize: 15.5);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        for (final v in values)
-          Builder(builder: (context) {
-            final isShared = shared.contains(v.trim().toLowerCase());
-            return Container(
-              padding: const EdgeInsets.symmetric(horizontal: AppDimens.space3, vertical: AppDimens.space2),
-              decoration: BoxDecoration(
-                color: isShared ? AppColors.cardFillActive : AppColors.cardFillDark,
-                borderRadius: BorderRadius.circular(20),
-                border: Border.all(color: isShared ? AppColors.lime : AppColors.cardBorderDark),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (isShared) ...[
-                    const Icon(Icons.check, size: 12, color: AppColors.lime),
-                    const SizedBox(width: 4),
-                  ],
-                  Text(v, style: AppTextStyles.body(color: isShared ? AppColors.lime : AppColors.cream)),
-                ],
-              ),
-            );
-          }),
+        Text(label, style: AppTextStyles.label(color: AppColors.muted).copyWith(fontSize: 10)),
+        const SizedBox(height: 4),
+        selectable ? SelectableText(value, style: style) : Text(value, style: style),
       ],
     );
   }
 }
 
-/// Three-across photo grid; placeholders fill out the first row.
-class _GalleryGrid extends StatelessWidget {
-  const _GalleryGrid({required this.photos, required this.onOpen});
-  final List<GalleryPhoto> photos;
-  final ValueChanged<int> onOpen;
-
-  @override
-  Widget build(BuildContext context) {
-    final count = photos.length < 3 ? 3 : photos.length;
-    return GridView.builder(
-      shrinkWrap: true,
-      physics: const NeverScrollableScrollPhysics(),
-      padding: EdgeInsets.zero,
-      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-        crossAxisCount: 3,
-        mainAxisSpacing: AppDimens.space2,
-        crossAxisSpacing: AppDimens.space2,
-        childAspectRatio: 0.8,
-      ),
-      itemCount: count,
-      itemBuilder: (context, i) => i < photos.length
-          ? GestureDetector(
-              onTap: () => onOpen(i),
-              child: MemberAvatar(storagePath: photos[i].storagePath, borderRadius: AppDimens.radiusCard),
-            )
-          : Container(
-              decoration: BoxDecoration(color: const Color(0xFF1C2209), borderRadius: BorderRadius.circular(AppDimens.radiusCard)),
-            ),
-    );
-  }
-}
-
-/// The intro video as a poster tile. Playback needs the `video_player`
-/// package, which this app doesn't include yet — the tile shows that the
-/// member has a video and how long it is.
-class _VideoTile extends StatelessWidget {
-  const _VideoTile({required this.video});
-  final GalleryPhoto video;
-
-  @override
-  Widget build(BuildContext context) {
-    final secs = video.durationSeconds;
-    return GestureDetector(
-      onTap: () => ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Intro videos play on covenantconnect.app for now.')),
-      ),
-      child: AspectRatio(
-        aspectRatio: 16 / 9,
-        child: Container(
-          decoration: BoxDecoration(
-            color: const Color(0xFF1C2209),
-            borderRadius: BorderRadius.circular(AppDimens.radiusCard),
-            border: Border.all(color: AppColors.cardBorderDark),
-          ),
-          child: Stack(
-            children: [
-              const Center(child: Icon(Icons.play_circle_outline, color: AppColors.lime, size: 48)),
-              if (secs != null)
-                Positioned(
-                  right: AppDimens.space2,
-                  bottom: AppDimens.space2,
-                  child: Text(
-                    '${secs ~/ 60}:${(secs % 60).toString().padLeft(2, '0')}',
-                    style: AppTextStyles.label(),
-                  ),
-                ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-/// A contact detail, or a 🔒 row with the plan that unlocks it when the
-/// server returned `null`.
-class _ContactRow extends StatelessWidget {
-  const _ContactRow({required this.icon, required this.label, required this.value, required this.lockedHint});
-  final IconData icon;
-  final String label;
-  final String? value;
-  final String lockedHint;
-
-  @override
-  Widget build(BuildContext context) {
-    final v = (value ?? '').trim();
-    final locked = v.isEmpty;
-    return InkWell(
-      onLongPress: locked
-          ? null
-          : () async {
-              await Clipboard.setData(ClipboardData(text: v));
-              if (context.mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$label copied.')));
-              }
-            },
-      child: Container(
-        padding: const EdgeInsets.symmetric(vertical: AppDimens.space3),
-        decoration: BoxDecoration(border: Border(top: BorderSide(color: AppColors.cardBorderDark))),
-        child: Row(
-          children: [
-            Icon(icon, size: 18, color: AppColors.muted),
-            const SizedBox(width: AppDimens.space3),
-            SizedBox(width: 100, child: Text(label, style: AppTextStyles.secondary())),
-            Expanded(
-              child: locked
-                  ? Row(
-                      mainAxisAlignment: MainAxisAlignment.end,
-                      children: [
-                        Flexible(
-                          child: Text(
-                            lockedHint,
-                            textAlign: TextAlign.right,
-                            style: AppTextStyles.secondary(),
-                          ),
-                        ),
-                        const SizedBox(width: AppDimens.space1),
-                        const Text('\u{1F512}', style: TextStyle(fontSize: 13)),
-                      ],
-                    )
-                  : SelectableText(v, textAlign: TextAlign.right, style: AppTextStyles.body()),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-/// Full-screen swipeable photo viewer with pinch-zoom.
-class _PhotoViewer extends StatefulWidget {
-  const _PhotoViewer({required this.photos, required this.initialIndex});
-  final List<GalleryPhoto> photos;
+/// Full-screen swipeable photos (videos show a placeholder; playback
+/// needs the video_player package).
+class _MediaViewer extends StatefulWidget {
+  const _MediaViewer({required this.items, required this.initialIndex});
+  final List<GalleryPhoto> items;
   final int initialIndex;
 
   @override
-  State<_PhotoViewer> createState() => _PhotoViewerState();
+  State<_MediaViewer> createState() => _MediaViewerState();
 }
 
-class _PhotoViewerState extends State<_PhotoViewer> {
+class _MediaViewerState extends State<_MediaViewer> {
   late final PageController _controller = PageController(initialPage: widget.initialIndex);
 
   @override
@@ -1076,23 +1089,30 @@ class _PhotoViewerState extends State<_PhotoViewer> {
         children: [
           PageView.builder(
             controller: _controller,
-            itemCount: widget.photos.length,
-            itemBuilder: (context, i) => InteractiveViewer(
-              minScale: 1,
-              maxScale: 4,
-              child: Center(
-                child: AspectRatio(
-                  aspectRatio: 4 / 5,
-                  child: MemberAvatar(storagePath: widget.photos[i].storagePath),
-                ),
-              ),
-            ),
+            itemCount: widget.items.length,
+            itemBuilder: (context, i) {
+              final item = widget.items[i];
+              if (item.isVideo) {
+                return Center(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(Icons.play_circle_outline, color: AppColors.lime, size: 64),
+                      const SizedBox(height: AppDimens.space3),
+                      Text('Intro videos play on covenantconnect.app for now.', style: AppTextStyles.body(color: AppColors.muted)),
+                    ],
+                  ),
+                );
+              }
+              return InteractiveViewer(
+                minScale: 1,
+                maxScale: 4,
+                child: Center(child: AspectRatio(aspectRatio: 4 / 5, child: MemberAvatar(storagePath: item.storagePath))),
+              );
+            },
           ),
           SafeArea(
-            child: IconButton(
-              onPressed: () => Navigator.of(context).pop(),
-              icon: const Icon(Icons.close, color: Colors.white),
-            ),
+            child: IconButton(onPressed: () => Navigator.of(context).pop(), icon: const Icon(Icons.close, color: Colors.white)),
           ),
         ],
       ),

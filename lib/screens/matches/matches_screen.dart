@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ui' show ImageFilter;
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
@@ -7,30 +8,21 @@ import '../../models/match_card.dart';
 import '../../repositories/spotlight_repository.dart';
 import '../../services/backend_error.dart';
 import '../../services/public_api_client.dart';
-import '../browse/browse_screen.dart';
 import '../../theme/app_colors.dart';
 import '../../theme/app_dimens.dart';
 import '../../theme/app_text_styles.dart';
 import '../../widgets/app_button.dart';
 import '../../widgets/member_avatar.dart';
-import '../../widgets/screen_header.dart';
+import '../browse/browse_screen.dart';
 
-/// The bottom-nav "Matches" tab — design pack v5 screens 62–65 (one per
-/// plan) and 66 (filter sheet), backed by `GET /matches` (mobile API
-/// v3.4).
+/// "Your Daily Matches" — dashboard screen 06 (mobile API v3.6 §3).
 ///
-/// The server decides everything plan-related: how many cards are
-/// revealed, which filters apply, and whether the pool is verified-only.
-/// This screen just renders what comes back:
-/// - `summary` as the line under the header;
-/// - `widened` → "We widened your matches today";
-/// - `filters_locked` → an upgrade prompt naming the filters ignored;
-/// - locked cards blurred with initial + percent and an Upgrade button
-///   (they can't be opened);
-/// - `profile_ready: false` → "Complete your profile to see matches".
-///
-/// "Browse everyone" (`GET /members`) moved behind a link at the top
-/// right, at `/matches/browse`.
+/// Pray & Connect meter (`connect_usage`), Filters (screen 07), the
+/// member's own "ID-verified only" switch (Gold and Platinum; off by
+/// default), "New set" (a fresh seed), then one large card per match:
+/// photo, Verified badge, match %, name, place · denomination, quote,
+/// up to three "Why you match" lines, Pray & Connect and View full
+/// profile. Locked cards are blurred with "Upgrade to unlock".
 class MatchesScreen extends StatefulWidget {
   const MatchesScreen({super.key});
 
@@ -42,16 +34,15 @@ class _MatchesScreenState extends State<MatchesScreen> {
   final _repository = SpotlightRepository();
 
   MatchFilters _filters = MatchFilters.empty;
+  String? _ageLabel;
   MatchesResult? _result;
+  ConnectUsage _usage = const ConnectUsage();
   bool _loading = true;
   bool _failed = false;
-
-  /// `/matches` 404'd with `no_profile`.
   bool _noProfile = false;
-
-  /// `/matches` 404'd with no error body — the route isn't deployed on
-  /// this backend yet, so the tab shows Browse (`/members`) as before.
   bool _routeMissing = false;
+  final Set<String> _sent = {};
+  final Set<String> _busy = {};
 
   @override
   void initState() {
@@ -67,24 +58,26 @@ class _MatchesScreenState extends State<MatchesScreen> {
       });
     }
     try {
-      final result = await _repository.fetchMatches(filters: _filters).timeout(const Duration(seconds: 20));
-      if (mounted) {
-        setState(() {
-          _result = result;
-          _failed = false;
-          _noProfile = false;
-          _routeMissing = false;
-        });
-      }
+      final results = await Future.wait<Object?>([
+        _repository.fetchMatches(filters: _filters).timeout(const Duration(seconds: 20)),
+        _repository.fetchConnectUsage().catchError((_) => _usage),
+      ]);
+      if (!mounted) return;
+      setState(() {
+        _result = results[0] as MatchesResult;
+        _usage = results[1] as ConnectUsage;
+        _failed = false;
+        _noProfile = false;
+        _routeMissing = false;
+      });
     } on PublicEndpointNotExposedException catch (error) {
-      if (mounted) {
-        setState(() {
-          _noProfile = error.isNoProfile;
-          _routeMissing = !error.isNoProfile && (error.serverError ?? '').isEmpty;
-          if (!_noProfile && !_routeMissing) _failed = _result == null;
-        });
-        if (!_noProfile && !_routeMissing) BackendError.showSnackBar(context, error);
-      }
+      if (!mounted) return;
+      setState(() {
+        _noProfile = error.isNoProfile;
+        _routeMissing = !error.isNoProfile && (error.serverError ?? '').isEmpty;
+        if (!_noProfile && !_routeMissing) _failed = _result == null;
+      });
+      if (!_noProfile && !_routeMissing) BackendError.showSnackBar(context, error);
     } catch (error) {
       if (mounted) {
         if (_result == null) setState(() => _failed = true);
@@ -97,37 +90,88 @@ class _MatchesScreenState extends State<MatchesScreen> {
 
   void _upgrade() => context.push('/profile/membership');
 
-  void _open(MatchCard match) {
-    if (match.locked) return _upgrade();
-    context.push('/matches/member/${match.id}', extra: match.percent);
-  }
+  bool _canUse(String filter) => _result?.canUseFilter(filter) ?? MatchFilters.requiredTier(filter) == 'free';
 
-  void _removeFilter(String name) {
-    setState(() => _filters = _filters.without(name));
-    _load();
+  Future<void> _lockedFilter(String filter) async {
+    final go = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: AppColors.ink,
+        title: Text(MatchFilters.label(filter), style: AppTextStyles.bodyBold()),
+        content: Text(
+          '${MatchFilters.label(filter)} is on the ${tierDisplayName(MatchFilters.requiredTier(filter))} plan and above.',
+          style: AppTextStyles.secondary(),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Not now')),
+          TextButton(onPressed: () => Navigator.pop(ctx, true), child: Text('Upgrade', style: AppTextStyles.bodyBold(color: AppColors.lime))),
+        ],
+      ),
+    );
+    if (go == true && mounted) _upgrade();
   }
 
   Future<void> _openFilters() async {
-    final result = _result;
-    final applied = await showModalBottomSheet<MatchFilters>(
-      context: context,
-      backgroundColor: AppColors.ink,
-      isScrollControlled: true,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(AppDimens.radiusCard * 2)),
-      ),
-      builder: (_) => MatchFilterSheet(
-        initial: _filters,
-        canUse: (name) => result?.canUseFilter(name) ?? MatchFilters.requiredTier(name) == 'free',
-        onUpgrade: () {
-          Navigator.of(context).pop();
-          _upgrade();
-        },
+    final result = await Navigator.of(context, rootNavigator: true).push<({MatchFilters filters, String? ageLabel})>(
+      MaterialPageRoute(
+        fullscreenDialog: true,
+        builder: (_) => MatchFiltersScreen(
+          initial: _filters,
+          initialAgeLabel: _ageLabel,
+          canUse: _canUse,
+          repository: _repository,
+        ),
       ),
     );
-    if (applied != null) {
-      setState(() => _filters = applied);
+    if (result != null) {
+      setState(() {
+        _filters = result.filters;
+        _ageLabel = result.ageLabel;
+      });
       _load();
+    }
+  }
+
+  void _toggleVerified(bool on) {
+    if (!_canUse('verified')) {
+      _lockedFilter('verified');
+      return;
+    }
+    setState(() => _filters = _withVerified(_filters, on));
+    _load(showSpinner: false);
+  }
+
+  static MatchFilters _withVerified(MatchFilters f, bool on) => MatchFilters(
+        gender: f.gender,
+        goal: f.goal,
+        ageMin: f.ageMin,
+        ageMax: f.ageMax,
+        denomination: f.denomination,
+        location: f.location,
+        timeline: f.timeline,
+        values: f.values,
+        faithLevel: f.faithLevel,
+        verified: on,
+      );
+
+  void _newSet() {
+    SpotlightRepository.newDailySeed();
+    _load();
+  }
+
+  Future<void> _connect(MatchCard match) async {
+    setState(() => _busy.add(match.id));
+    try {
+      await _repository.sendConnectionRequest(match.id);
+      if (!mounted) return;
+      setState(() => _sent.add(match.id));
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Pray & Connect request sent.')));
+      final usage = await _repository.fetchConnectUsage().catchError((_) => _usage);
+      if (mounted) setState(() => _usage = usage);
+    } catch (error) {
+      if (mounted) BackendError.showSnackBar(context, error);
+    } finally {
+      if (mounted) setState(() => _busy.remove(match.id));
     }
   }
 
@@ -138,767 +182,716 @@ class _MatchesScreenState extends State<MatchesScreen> {
     return Scaffold(
       backgroundColor: AppColors.inkDeep,
       body: SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: AppDimens.pageMargin),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const SizedBox(height: AppDimens.space3),
-              ScreenHeader(
-                title: 'Matches',
-                subtitle: result == null ? (_loading ? 'Loading...' : 'Today’s matches') : '${result.planName} plan',
-                trailing: TextButton(
-                  onPressed: () => context.push('/matches/browse'),
-                  child: Text('Browse everyone', style: AppTextStyles.bodyBold(color: AppColors.lime)),
+        child: _loading && result == null
+            ? const Center(child: CircularProgressIndicator(color: AppColors.lime))
+            : RefreshIndicator(
+                color: AppColors.lime,
+                onRefresh: () => _load(showSpinner: false),
+                child: ListView(
+                  padding: const EdgeInsets.fromLTRB(AppDimens.pageMargin, AppDimens.space5, AppDimens.pageMargin, AppDimens.space8),
+                  children: [
+                    Text('Your Daily Matches', style: AppTextStyles.displayMedium().copyWith(fontSize: 32)),
+                    const SizedBox(height: AppDimens.space2),
+                    Text(
+                      "Ranked by how closely each member's faith, values and season line up with yours.",
+                      style: AppTextStyles.body(color: AppColors.muted).copyWith(fontSize: 13.5, height: 1.4),
+                    ),
+                    const SizedBox(height: AppDimens.space5),
+                    ..._body(result),
+                  ],
                 ),
               ),
-              const SizedBox(height: AppDimens.space4),
-              _FilterBar(
-                filters: _filters,
-                lockedNames: result?.filtersLocked ?? const [],
-                onOpen: _openFilters,
-                onRemove: _removeFilter,
-              ),
-              const SizedBox(height: AppDimens.space3),
-              Expanded(child: _buildBody(result)),
-            ],
-          ),
-        ),
       ),
     );
   }
 
-  Widget _buildBody(MatchesResult? result) {
+  List<Widget> _body(MatchesResult? result) {
     if (_noProfile) {
-      return _EmptyState(
-        title: 'Finish setting up your profile',
-        body: 'Answer the Spotlight questions and we can start finding your matches.',
-        actionLabel: 'Start',
-        onAction: () => context.go('/questionnaire'),
-      );
-    }
-    if (_loading && result == null) {
-      return const Center(child: CircularProgressIndicator(color: AppColors.lime));
+      return [
+        _Notice(text: "Finish setting up your profile to see matches.", action: 'Start', onTap: () => context.go('/questionnaire')),
+      ];
     }
     if (result == null) {
-      return Center(
+      return [
+        _Notice(text: _failed ? "Couldn't load your matches." : 'No matches yet.', action: 'Try again', onTap: _load),
+      ];
+    }
+    final reveal = result.reveal;
+    final limit = _usage.unlimited ? 0 : _usage.dailyLimit;
+    return [
+      // Pray & Connect meter.
+      Container(
+        padding: const EdgeInsets.all(AppDimens.space4),
+        decoration: BoxDecoration(color: AppColors.cardFillDark, border: Border.all(color: AppColors.cardBorderDark)),
         child: Column(
-          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(_failed ? "Couldn't load your matches." : 'No matches yet.', style: AppTextStyles.body()),
-            const SizedBox(height: AppDimens.space3),
-            TextButton(onPressed: _load, child: Text('Try again', style: AppTextStyles.bodyBold(color: AppColors.lime))),
+            Row(
+              children: [
+                Expanded(child: Text('PRAY & CONNECT TODAY', style: AppTextStyles.label(color: AppColors.muted))),
+                Text(result.planName.toUpperCase(), style: AppTextStyles.label(color: AppColors.lime)),
+              ],
+            ),
+            const SizedBox(height: AppDimens.space2),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                Expanded(child: Text(_usage.label, style: AppTextStyles.bodyBold().copyWith(fontSize: 22))),
+                Text(reveal == null ? 'Unlimited matches' : '$reveal matches a day', style: AppTextStyles.body(color: AppColors.muted).copyWith(fontSize: 13)),
+              ],
+            ),
+            if (!_usage.unlimited && limit > 0) ...[
+              const SizedBox(height: AppDimens.space3),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(2),
+                child: LinearProgressIndicator(
+                  value: (_usage.left / limit).clamp(0.0, 1.0),
+                  minHeight: 4,
+                  backgroundColor: AppColors.cardBorderDark,
+                  valueColor: const AlwaysStoppedAnimation(AppColors.lime),
+                ),
+              ),
+            ],
           ],
         ),
-      );
-    }
-    if (!result.profileReady) {
-      return _EmptyState(
-        title: 'Complete your profile to see matches',
-        body: 'A few more answers and we can start praying through matches for you.',
-        actionLabel: 'Complete my profile',
-        onAction: () async {
-          await context.push('/profile/settings/edit');
-          if (mounted) _load();
-        },
-      );
-    }
-
-    final notices = <Widget>[
-      if ((result.summary ?? '').isNotEmpty)
-        Padding(
-          padding: const EdgeInsets.only(bottom: AppDimens.space3),
-          child: Text(result.summary!, style: AppTextStyles.secondary().copyWith(fontSize: 11)),
-        ),
-      if (result.widened)
-        const _Notice(icon: Icons.auto_awesome_outlined, text: 'We widened your matches today'),
-      if (result.verifiedOnly)
-        const _Notice(icon: Icons.verified_outlined, text: 'Showing verified members only'),
-      if (result.filtersLocked.isNotEmpty)
-        _UpgradeNotice(
-          text: '${_joinLabels(result.filtersLocked)} '
-              '${result.filtersLocked.length == 1 ? "isn't" : "aren't"} on your ${result.planName} plan, '
-              'so ${result.filtersLocked.length == 1 ? 'it was' : 'they were'} ignored.',
-          actionLabel: result.nextTier != null ? 'Upgrade to ${tierDisplayName(result.nextTier)}' : 'See plans',
-          onAction: _upgrade,
-        ),
-    ];
-
-    return RefreshIndicator(
-      color: AppColors.lime,
-      onRefresh: () => _load(showSpinner: false),
-      child: CustomScrollView(
-        physics: const AlwaysScrollableScrollPhysics(),
-        slivers: [
-          SliverList(delegate: SliverChildListDelegate(notices)),
-          if (result.matches.isEmpty)
-            SliverFillRemaining(
-              hasScrollBody: false,
-              child: _EmptyState(
-                title: _filters.isEmpty ? 'No matches yet today' : 'No matches for these filters',
-                body: _filters.isEmpty ? 'Check back soon — new matches arrive daily.' : 'Try clearing a filter or two.',
-                actionLabel: _filters.isEmpty ? null : 'Clear filters',
-                onAction: _filters.isEmpty
-                    ? null
-                    : () {
-                        setState(() => _filters = MatchFilters.empty);
-                        _load();
-                      },
-              ),
-            )
-          else
-            SliverGrid(
-              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                crossAxisCount: 2,
-                mainAxisSpacing: AppDimens.space3,
-                crossAxisSpacing: AppDimens.space3,
-                childAspectRatio: 0.66,
-              ),
-              delegate: SliverChildBuilderDelegate(
-                (context, i) {
-                  final match = result.matches[i];
-                  return MatchGridCard(
-                    match: match,
-                    upgradeLabel: result.nextTier != null ? 'Upgrade to ${tierDisplayName(result.nextTier)}' : 'Upgrade',
-                    onTap: () => _open(match),
-                  );
-                },
-                childCount: result.matches.length,
-              ),
+      ),
+      const SizedBox(height: AppDimens.space3),
+      // Filters · ID-verified only · New set
+      SizedBox(
+        height: 46,
+        child: Row(
+          children: [
+            _BarButton(
+              icon: Icons.tune,
+              label: _filters.activeNames.where((n) => n != 'verified').isEmpty
+                  ? 'Filters'
+                  : 'Filters · ${_filters.activeNames.where((n) => n != 'verified').length}',
+              onTap: _openFilters,
             ),
-          if (result.matches.isNotEmpty && !result.isPlatinum && result.total > result.revealed)
-            SliverToBoxAdapter(
-              child: Padding(
-                padding: const EdgeInsets.only(top: AppDimens.space4),
-                child: _UpgradeNotice(
-                  text: '${result.total - result.revealed} more '
-                      '${result.total - result.revealed == 1 ? 'match is' : 'matches are'} waiting behind your plan.',
-                  actionLabel: result.nextTier != null ? 'Upgrade to ${tierDisplayName(result.nextTier)}' : 'See plans',
-                  onAction: _upgrade,
+            const SizedBox(width: AppDimens.space2),
+            Expanded(
+              child: GestureDetector(
+                onTap: () => _toggleVerified(!_filters.verified),
+                child: Container(
+                  padding: const EdgeInsets.only(left: AppDimens.space3),
+                  decoration: BoxDecoration(border: Border.all(color: AppColors.cream.withOpacity(0.25))),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text('ID-verified only',
+                            maxLines: 1, overflow: TextOverflow.ellipsis, style: AppTextStyles.body().copyWith(fontSize: 13.5)),
+                      ),
+                      if (!_canUse('verified')) const Icon(Icons.lock_outline, size: 14, color: AppColors.muted),
+                      Transform.scale(
+                        scale: 0.8,
+                        child: Switch(
+                          value: _filters.verified,
+                          activeColor: AppColors.lime,
+                          onChanged: _toggleVerified,
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ),
-          const SliverToBoxAdapter(child: SizedBox(height: AppDimens.space6)),
-        ],
+            const SizedBox(width: AppDimens.space2),
+            _BarButton(icon: Icons.shuffle, label: 'New set', onTap: _newSet, highlighted: true),
+          ],
+        ),
       ),
-    );
-  }
-
-  static String _joinLabels(List<String> names) {
-    final labels = names.map(MatchFilters.label).toList();
-    if (labels.length <= 1) return labels.join();
-    return '${labels.sublist(0, labels.length - 1).join(', ')} and ${labels.last}';
+      const SizedBox(height: AppDimens.space3),
+      Text(
+        "Fresh faces first — today's list leads with members you haven't seen this week.",
+        style: AppTextStyles.secondary().copyWith(fontSize: 12),
+      ),
+      const SizedBox(height: AppDimens.space4),
+      if (result.widened)
+        const _Notice(text: 'Few people fit, so we widened the compatibility bar to fill your set.'),
+      if (result.filtersLocked.isNotEmpty)
+        _Notice(
+          text: '${result.filtersLocked.map(MatchFilters.label).join(', ')} '
+              "${result.filtersLocked.length == 1 ? "isn't" : "aren't"} on your ${result.planName} plan, so "
+              '${result.filtersLocked.length == 1 ? 'it was' : 'they were'} ignored.',
+          action: result.nextTier != null ? 'Upgrade to ${tierDisplayName(result.nextTier)}' : 'See plans',
+          onTap: _upgrade,
+          locked: true,
+        ),
+      if (!result.profileReady)
+        _Notice(text: 'Complete your profile to see matches.', action: 'Edit profile', onTap: () => context.push('/profile/settings/edit'))
+      else if (result.matches.isEmpty)
+        _Notice(
+          text: _filters.isEmpty ? 'No matches yet today — check back soon.' : 'No matches for these filters.',
+          action: _filters.isEmpty ? null : 'Clear filters',
+          onTap: _filters.isEmpty
+              ? null
+              : () {
+                  setState(() {
+                    _filters = MatchFilters.empty;
+                    _ageLabel = null;
+                  });
+                  _load();
+                },
+        )
+      else
+        for (final m in result.matches) ...[
+          DailyMatchCard(
+            match: m,
+            sent: _sent.contains(m.id),
+            busy: _busy.contains(m.id),
+            limitReached: _usage.exhausted,
+            onConnect: () => _connect(m),
+            onOpen: () => m.locked ? _upgrade() : context.push('/matches/member/${m.id}', extra: m.percent),
+          ),
+          const SizedBox(height: AppDimens.space4),
+        ],
+      if ((result.summary ?? '').isNotEmpty)
+        Padding(
+          padding: const EdgeInsets.only(top: AppDimens.space2),
+          child: Text(result.summary!, textAlign: TextAlign.center, style: AppTextStyles.secondary().copyWith(fontSize: 11.5)),
+        ),
+      Center(
+        child: TextButton(
+          onPressed: () => context.push('/matches/browse'),
+          child: Text('Browse everyone', style: AppTextStyles.bodyBold(color: AppColors.lime)),
+        ),
+      ),
+    ];
   }
 }
 
-/// "Filters" button plus one removable chip per active filter. A chip
-/// for a filter the server ignored shows a lock.
-class _FilterBar extends StatelessWidget {
-  const _FilterBar({required this.filters, required this.lockedNames, required this.onOpen, required this.onRemove});
-
-  final MatchFilters filters;
-  final List<String> lockedNames;
-  final VoidCallback onOpen;
-  final ValueChanged<String> onRemove;
+class _BarButton extends StatelessWidget {
+  const _BarButton({required this.icon, required this.label, required this.onTap, this.highlighted = false});
+  final IconData icon;
+  final String label;
+  final VoidCallback onTap;
+  final bool highlighted;
 
   @override
   Widget build(BuildContext context) {
-    final active = filters.activeNames;
-    return SizedBox(
-      height: 34,
-      child: ListView(
-        scrollDirection: Axis.horizontal,
-        children: [
-          InkWell(
-            onTap: onOpen,
-            borderRadius: BorderRadius.circular(AppDimens.radiusPill),
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: AppDimens.space3),
-              decoration: BoxDecoration(
-                color: active.isEmpty ? AppColors.cardFillDark : AppColors.cardFillActive,
-                borderRadius: BorderRadius.circular(AppDimens.radiusPill),
-                border: Border.all(color: active.isEmpty ? AppColors.cardBorderDark : AppColors.lime),
-              ),
-              child: Row(
-                children: [
-                  const Icon(Icons.tune, size: 15, color: AppColors.lime),
-                  const SizedBox(width: AppDimens.space1),
-                  Text(
-                    active.isEmpty ? 'Filters' : 'Filters · ${active.length}',
-                    style: AppTextStyles.bodyBold(color: AppColors.lime),
-                  ),
-                ],
-              ),
-            ),
-          ),
-          for (final name in active) ...[
+    final color = highlighted ? AppColors.lime : AppColors.cream;
+    return InkWell(
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: AppDimens.space3),
+        decoration: BoxDecoration(
+          color: highlighted ? const Color(0xFF15190A) : null,
+          border: Border.all(color: highlighted ? AppColors.lime.withOpacity(0.45) : AppColors.cream.withOpacity(0.25)),
+        ),
+        child: Row(
+          children: [
+            Icon(icon, size: 18, color: color),
             const SizedBox(width: AppDimens.space2),
-            Container(
-              padding: const EdgeInsets.only(left: AppDimens.space3, right: AppDimens.space1),
-              decoration: BoxDecoration(
-                color: AppColors.cardFillDark,
-                borderRadius: BorderRadius.circular(AppDimens.radiusPill),
-                border: Border.all(color: AppColors.cardBorderDark),
-              ),
-              child: Row(
-                children: [
-                  if (lockedNames.contains(name)) ...[
-                    const Icon(Icons.lock_outline, size: 12, color: AppColors.muted),
-                    const SizedBox(width: 4),
-                  ],
-                  ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 160),
-                    child: Text(
-                      filters.describe(name),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: AppTextStyles.body(color: lockedNames.contains(name) ? AppColors.muted : AppColors.cream),
-                    ),
-                  ),
-                  IconButton(
-                    visualDensity: VisualDensity.compact,
-                    padding: EdgeInsets.zero,
-                    constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
-                    onPressed: () => onRemove(name),
-                    icon: const Icon(Icons.close, size: 14, color: AppColors.muted),
-                  ),
-                ],
-              ),
-            ),
+            Text(label, style: AppTextStyles.body(color: color).copyWith(fontSize: 13.5)),
           ],
-        ],
+        ),
       ),
     );
   }
 }
 
-/// One card in the deck. Unlocked: photo, percent badge, name/age,
-/// location, verified tick, first "reason". Locked: blurred photo,
-/// initial and percent only, and an Upgrade button — never opens the
-/// profile.
-class MatchGridCard extends StatelessWidget {
-  const MatchGridCard({super.key, required this.match, required this.onTap, this.upgradeLabel = 'Upgrade'});
+/// One match on screen 06.
+class DailyMatchCard extends StatelessWidget {
+  const DailyMatchCard({
+    super.key,
+    required this.match,
+    required this.onOpen,
+    required this.onConnect,
+    this.sent = false,
+    this.busy = false,
+    this.limitReached = false,
+  });
 
   final MatchCard match;
-  final VoidCallback onTap;
-  final String upgradeLabel;
+  final VoidCallback onOpen;
+  final VoidCallback onConnect;
+  final bool sent;
+  final bool busy;
+  final bool limitReached;
 
-  static const _tileFill = Color(0xFF262D0F);
-  static const _tileLetter = Color(0xFF7A8159);
+  static const _heroFill = Color(0xFF242A10);
+  static const _letter = Color(0xFF6E735C);
 
   @override
   Widget build(BuildContext context) {
     final hasPhoto = (match.photoUrl ?? '').isNotEmpty;
+    final firstName = (match.fullName ?? 'Member').trim().split(' ').first;
     final initialTile = Container(
-      color: _tileFill,
+      color: _heroFill,
       alignment: Alignment.center,
-      child: Text(match.displayInitial, style: AppTextStyles.displayLarge(color: _tileLetter).copyWith(fontSize: 56)),
+      child: Text(match.displayInitial, style: AppTextStyles.displayLarge(color: _letter).copyWith(fontSize: 130, height: 1)),
     );
 
-    final Widget photo;
-    if (match.locked) {
-      photo = Stack(
-        fit: StackFit.expand,
-        children: [
-          if (hasPhoto)
-            ImageFiltered(
-              imageFilter: ImageFilter.blur(sigmaX: 14, sigmaY: 14),
-              child: MemberAvatar(storagePath: match.photoUrl, bucket: AppConfig.bucketProfilePhotos),
-            )
-          else
-            initialTile,
-          Container(
-            color: Colors.black.withOpacity(0.4),
-            alignment: Alignment.center,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const Icon(Icons.lock_outline, color: AppColors.cream, size: 18),
-                const SizedBox(height: AppDimens.space1),
-                Text(match.displayInitial, style: AppTextStyles.displayLarge().copyWith(fontSize: 40)),
-              ],
-            ),
-          ),
-        ],
-      );
-    } else {
-      photo = hasPhoto ? MemberAvatar(storagePath: match.photoUrl, bucket: AppConfig.bucketProfilePhotos) : initialTile;
+    Widget hero = hasPhoto ? MemberAvatar(storagePath: match.photoUrl, bucket: AppConfig.bucketProfilePhotos) : initialTile;
+    if (match.locked && hasPhoto) {
+      hero = ImageFiltered(imageFilter: ImageFilter.blur(sigmaX: 16, sigmaY: 16), child: hero);
     }
 
     return GestureDetector(
-      onTap: onTap,
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(AppDimens.radiusCard),
-        child: Container(
-          decoration: BoxDecoration(
-            color: AppColors.ink,
-            border: Border.all(color: AppColors.cardBorderDark, width: AppDimens.borderWidth),
-            borderRadius: BorderRadius.circular(AppDimens.radiusCard),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    photo,
-                    if (match.percent != null)
-                      Positioned(
-                        top: AppDimens.space2,
-                        left: AppDimens.space2,
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                          decoration: BoxDecoration(
-                            color: AppColors.lime,
-                            borderRadius: BorderRadius.circular(AppDimens.radiusPill),
-                          ),
-                          child: Text('${match.percent}%', style: AppTextStyles.label(color: AppColors.ink)),
+      onTap: onOpen,
+      child: Container(
+        decoration: BoxDecoration(color: AppColors.cardFillDark, border: Border.all(color: AppColors.cardBorderDark)),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            SizedBox(
+              height: match.locked ? 280 : 330,
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  hero,
+                  if (!match.locked)
+                    const DecoratedBox(
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                          colors: [Colors.transparent, Colors.transparent, Color(0xCC111407)],
+                          stops: [0, 0.55, 1],
                         ),
                       ),
-                  ],
-                ),
-              ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(AppDimens.space2, AppDimens.space2, AppDimens.space2, AppDimens.space2),
-                child: match.locked
-                    ? Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
+                    ),
+                  if (match.isVerified && !match.locked)
+                    Positioned(
+                      top: AppDimens.space3,
+                      left: AppDimens.space3,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: AppDimens.space3, vertical: 6),
+                        color: Colors.black.withOpacity(0.85),
+                        child: Row(
+                          children: [
+                            const Icon(Icons.check, size: 14, color: AppColors.lime),
+                            const SizedBox(width: 6),
+                            Text('VERIFIED', style: AppTextStyles.label(color: AppColors.lime)),
+                          ],
+                        ),
+                      ),
+                    ),
+                  if (match.percent != null)
+                    Positioned(
+                      top: AppDimens.space3,
+                      right: AppDimens.space3,
+                      child: _PercentBox(percent: match.percent!),
+                    ),
+                  if (match.locked)
+                    Center(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
                         children: [
-                          Text('${match.percent ?? '?'}% match', style: AppTextStyles.bodyBold()),
-                          const SizedBox(height: AppDimens.space1),
-                          SizedBox(
-                            width: double.infinity,
-                            height: 30,
-                            child: ElevatedButton(
-                              onPressed: onTap,
-                              style: ElevatedButton.styleFrom(
-                                backgroundColor: AppColors.lime,
-                                foregroundColor: AppColors.ink,
-                                elevation: 0,
-                                padding: const EdgeInsets.symmetric(horizontal: AppDimens.space2),
-                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppDimens.radiusCard)),
-                              ),
-                              child: FittedBox(
-                                fit: BoxFit.scaleDown,
-                                child: Text(upgradeLabel, style: AppTextStyles.bodyBold(color: AppColors.ink)),
-                              ),
-                            ),
-                          ),
-                        ],
-                      )
-                    : Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            children: [
-                              Flexible(
-                                child: Text(
-                                  '${match.fullName ?? 'Member'}${match.age != null ? ', ${match.age}' : ''}',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: AppTextStyles.bodyBold(),
-                                ),
-                              ),
-                              if (match.isVerified) ...[
-                                const SizedBox(width: 4),
-                                const Icon(Icons.verified, size: 13, color: AppColors.lime),
-                              ],
-                            ],
-                          ),
-                          Text(
-                            [match.location, match.denomination]
-                                .whereType<String>()
-                                .where((e) => e.trim().isNotEmpty)
-                                .join(' · '),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: AppTextStyles.secondary(),
-                          ),
-                          if (match.reasons.isNotEmpty) ...[
-                            const SizedBox(height: 2),
-                            Text(
-                              match.reasons.first,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: AppTextStyles.secondary(color: AppColors.lime),
-                            ),
+                          const Icon(Icons.lock_outline, color: AppColors.cream, size: 22),
+                          if (hasPhoto) ...[
+                            const SizedBox(height: AppDimens.space2),
+                            Text(match.displayInitial, style: AppTextStyles.displayLarge().copyWith(fontSize: 56)),
                           ],
                         ],
                       ),
+                    )
+                  else
+                    Positioned(
+                      left: AppDimens.space4,
+                      right: AppDimens.space4,
+                      bottom: AppDimens.space4,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text('$firstName${match.age != null ? ', ${match.age}' : ''}',
+                              style: AppTextStyles.displayMedium().copyWith(fontSize: 30)),
+                          const SizedBox(height: 4),
+                          Row(
+                            children: [
+                              const Icon(Icons.location_on_outlined, size: 17, color: AppColors.lime),
+                              const SizedBox(width: 6),
+                              Expanded(
+                                child: Text(
+                                  [match.location, match.denomination].whereType<String>().where((e) => e.trim().isNotEmpty).join(' · '),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: AppTextStyles.body().copyWith(fontSize: 14),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                ],
               ),
-            ],
-          ),
+            ),
+            Padding(
+              padding: const EdgeInsets.all(AppDimens.space4),
+              child: match.locked
+                  ? PrimaryButton(label: 'UPGRADE TO UNLOCK', onPressed: onOpen)
+                  : Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        if ((match.quote ?? '').isNotEmpty) ...[
+                          IntrinsicHeight(
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                Container(width: 2, color: AppColors.lime.withOpacity(0.5)),
+                                const SizedBox(width: AppDimens.space3),
+                                Expanded(
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(vertical: 2),
+                                    child: Text(match.quote!, style: AppTextStyles.body().copyWith(fontSize: 14, height: 1.45)),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(height: AppDimens.space4),
+                        ],
+                        if (match.reasons.isNotEmpty) ...[
+                          Text('WHY YOU MATCH', style: AppTextStyles.label(color: AppColors.lime)),
+                          const SizedBox(height: AppDimens.space2),
+                          for (final r in match.reasons.take(3))
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 6),
+                              child: Row(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  const Padding(
+                                    padding: EdgeInsets.only(top: 2),
+                                    child: Icon(Icons.check, size: 15, color: AppColors.lime),
+                                  ),
+                                  const SizedBox(width: AppDimens.space3),
+                                  Expanded(child: Text(r, style: AppTextStyles.body().copyWith(fontSize: 14))),
+                                ],
+                              ),
+                            ),
+                          const SizedBox(height: AppDimens.space2),
+                        ],
+                        PrimaryButton(
+                          label: sent
+                              ? 'REQUEST SENT'
+                              : limitReached
+                                  ? 'DAILY LIMIT REACHED'
+                                  : busy
+                                      ? 'SENDING…'
+                                      : 'PRAY & CONNECT',
+                          onPressed: sent || limitReached || busy ? null : onConnect,
+                        ),
+                        const SizedBox(height: AppDimens.space2),
+                        SecondaryButton(label: 'VIEW FULL PROFILE', onPressed: onOpen),
+                      ],
+                    ),
+            ),
+          ],
         ),
+      ),
+    );
+  }
+}
+
+class _PercentBox extends StatelessWidget {
+  const _PercentBox({required this.percent});
+  final int percent;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: AppDimens.space3, vertical: AppDimens.space2),
+      decoration: BoxDecoration(color: Colors.black.withOpacity(0.85), border: Border.all(color: AppColors.cream.withOpacity(0.2))),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text('$percent%', style: AppTextStyles.displaySmall(color: AppColors.lime).copyWith(fontSize: 22)),
+          Text('MATCH', style: AppTextStyles.label(color: AppColors.cream).copyWith(fontSize: 9)),
+        ],
       ),
     );
   }
 }
 
 class _Notice extends StatelessWidget {
-  const _Notice({required this.icon, required this.text});
-  final IconData icon;
+  const _Notice({required this.text, this.action, this.onTap, this.locked = false});
   final String text;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      margin: const EdgeInsets.only(bottom: AppDimens.space3),
-      padding: const EdgeInsets.symmetric(horizontal: AppDimens.space3, vertical: AppDimens.space2),
-      decoration: BoxDecoration(
-        color: AppColors.cardFillActive,
-        borderRadius: BorderRadius.circular(AppDimens.radiusCard),
-        border: Border.all(color: AppColors.lime.withOpacity(0.4)),
-      ),
-      child: Row(
-        children: [
-          Icon(icon, size: 16, color: AppColors.lime),
-          const SizedBox(width: AppDimens.space2),
-          Expanded(child: Text(text, style: AppTextStyles.body(color: AppColors.lime))),
-        ],
-      ),
-    );
-  }
-}
-
-class _UpgradeNotice extends StatelessWidget {
-  const _UpgradeNotice({required this.text, required this.actionLabel, required this.onAction});
-  final String text;
-  final String actionLabel;
-  final VoidCallback onAction;
+  final String? action;
+  final VoidCallback? onTap;
+  final bool locked;
 
   @override
   Widget build(BuildContext context) {
     return Container(
       margin: const EdgeInsets.only(bottom: AppDimens.space3),
       padding: const EdgeInsets.all(AppDimens.space3),
-      decoration: BoxDecoration(
-        color: AppColors.cardFillDark,
-        borderRadius: BorderRadius.circular(AppDimens.radiusCard),
-        border: Border.all(color: AppColors.cardBorderDark),
-      ),
+      decoration: BoxDecoration(color: AppColors.cardFillDark, border: Border.all(color: AppColors.cardBorderDark)),
       child: Row(
         children: [
-          const Icon(Icons.lock_outline, size: 16, color: AppColors.muted),
-          const SizedBox(width: AppDimens.space2),
-          Expanded(child: Text(text, style: AppTextStyles.secondary(color: AppColors.cream))),
-          const SizedBox(width: AppDimens.space2),
-          TextButton(
-            onPressed: onAction,
-            child: Text(actionLabel, style: AppTextStyles.bodyBold(color: AppColors.lime)),
-          ),
+          if (locked) ...[
+            const Icon(Icons.lock_outline, size: 16, color: AppColors.muted),
+            const SizedBox(width: AppDimens.space2),
+          ],
+          Expanded(child: Text(text, style: AppTextStyles.body(color: AppColors.muted).copyWith(fontSize: 13))),
+          if (action != null && onTap != null)
+            TextButton(onPressed: onTap, child: Text(action!, style: AppTextStyles.bodyBold(color: AppColors.lime))),
         ],
       ),
     );
   }
 }
 
-class _EmptyState extends StatelessWidget {
-  const _EmptyState({required this.title, required this.body, this.actionLabel, this.onAction});
-  final String title;
-  final String body;
-  final String? actionLabel;
-  final VoidCallback? onAction;
+/// "Filter matches" — screen 07 (v3.6 §3.2). Chip rows for age,
+/// denomination, marriage timeline, what they're looking for and walk
+/// with God, plus the ID-verified switch. Filters the plan doesn't
+/// include show a lock and the plan that unlocks them. "Show N matches"
+/// is the number of matches those filters return, fetched live.
+class MatchFiltersScreen extends StatefulWidget {
+  const MatchFiltersScreen({
+    super.key,
+    required this.initial,
+    required this.initialAgeLabel,
+    required this.canUse,
+    required this.repository,
+  });
+
+  final MatchFilters initial;
+  final String? initialAgeLabel;
+  final bool Function(String filter) canUse;
+  final SpotlightRepository repository;
+
+  @override
+  State<MatchFiltersScreen> createState() => _MatchFiltersScreenState();
+}
+
+class _MatchFiltersScreenState extends State<MatchFiltersScreen> {
+  static const _ages = {'21–27': (21, 27), '28–34': (28, 34), '35–44': (35, 44), '45+': (45, null)};
+  static const _denominations = ['Pentecostal', 'Baptist', 'Anglican', 'Methodist', 'Catholic'];
+  static const _timelines = ['Within a year', '1–2 years', '2–3 years', 'When the time is right'];
+  static const _goals = ['Marriage-focused', 'Courtship', 'Friendship first'];
+  static const _walks = ['New believer', 'Growing', 'Spiritually mature'];
+
+  late String? _age = widget.initialAgeLabel;
+  late String? _denomination = widget.initial.denomination;
+  late String? _timeline = widget.initial.timeline;
+  late String? _goal = widget.initial.goal;
+  late String? _walk = widget.initial.faithLevel;
+  late bool _verified = widget.initial.verified;
+
+  int? _count;
+  bool _counting = false;
+  Timer? _debounce;
+  int _request = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _recount();
+  }
+
+  @override
+  void dispose() {
+    _debounce?.cancel();
+    super.dispose();
+  }
+
+  MatchFilters _build() {
+    final range = _age == null ? null : _ages[_age];
+    return MatchFilters(
+      gender: widget.initial.gender,
+      location: widget.initial.location,
+      values: widget.initial.values,
+      ageMin: range?.$1,
+      ageMax: range?.$2,
+      denomination: _denomination,
+      timeline: _timeline,
+      goal: _goal,
+      faithLevel: _walk,
+      verified: _verified,
+    );
+  }
+
+  void _changed(VoidCallback update) {
+    setState(update);
+    _debounce?.cancel();
+    _debounce = Timer(const Duration(milliseconds: 350), _recount);
+  }
+
+  Future<void> _recount() async {
+    final id = ++_request;
+    setState(() => _counting = true);
+    try {
+      final r = await widget.repository.fetchMatches(filters: _build());
+      if (mounted && id == _request) setState(() => _count = r.matches.length);
+    } catch (_) {
+      if (mounted && id == _request) setState(() => _count = null);
+    } finally {
+      if (mounted && id == _request) setState(() => _counting = false);
+    }
+  }
+
+  void _reset() => _changed(() {
+        _age = null;
+        _denomination = null;
+        _timeline = null;
+        _goal = null;
+        _walk = null;
+        _verified = false;
+      });
+
+  Future<void> _locked(String filter) async {
+    final go = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: AppColors.ink,
+        title: Text(MatchFilters.label(filter), style: AppTextStyles.bodyBold()),
+        content: Text(
+          'This filter is on the ${tierDisplayName(MatchFilters.requiredTier(filter))} plan and above.',
+          style: AppTextStyles.secondary(),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Not now')),
+          TextButton(onPressed: () => Navigator.pop(ctx, true), child: Text('Upgrade', style: AppTextStyles.bodyBold(color: AppColors.lime))),
+        ],
+      ),
+    );
+    if (go == true && mounted) {
+      final router = GoRouter.of(context);
+      Navigator.of(context).pop();
+      router.push('/profile/membership');
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: AppDimens.space4),
+    return Scaffold(
+      backgroundColor: AppColors.inkDeep,
+      body: SafeArea(
         child: Column(
-          mainAxisSize: MainAxisSize.min,
           children: [
-            Text(title, textAlign: TextAlign.center, style: AppTextStyles.displaySmall()),
-            const SizedBox(height: AppDimens.space2),
-            Text(body, textAlign: TextAlign.center, style: AppTextStyles.secondary()),
-            if (actionLabel != null && onAction != null) ...[
-              const SizedBox(height: AppDimens.space4),
-              PrimaryButton(label: actionLabel!, onPressed: onAction, fullWidth: false),
-            ],
+            Padding(
+              padding: const EdgeInsets.fromLTRB(AppDimens.pageMargin, AppDimens.space5, AppDimens.space2, 0),
+              child: Row(
+                children: [
+                  Expanded(child: Text('Filter matches', style: AppTextStyles.displayMedium().copyWith(fontSize: 32))),
+                  IconButton(onPressed: () => Navigator.of(context).pop(), icon: const Icon(Icons.close, color: AppColors.cream, size: 30)),
+                ],
+              ),
+            ),
+            Expanded(
+              child: ListView(
+                padding: const EdgeInsets.fromLTRB(AppDimens.pageMargin, AppDimens.space2, AppDimens.pageMargin, AppDimens.space6),
+                children: [
+                  _group('AGE', 'age', 'Any age', _ages.keys.toList(), _age, (v) => _age = v),
+                  _group('DENOMINATION', 'denomination', 'Any denomination', _denominations, _denomination, (v) => _denomination = v),
+                  _group('MARRIAGE TIMELINE', 'timeline', 'Any timeline', _timelines, _timeline, (v) => _timeline = v),
+                  _group("WHAT THEY'RE LOOKING FOR", 'goal', 'Any intention', _goals, _goal, (v) => _goal = v),
+                  _group('WALK WITH GOD', 'faith_level', 'Any walk', _walks, _walk, (v) => _walk = v),
+                  const SizedBox(height: AppDimens.space5),
+                  GestureDetector(
+                    onTap: widget.canUse('verified') ? null : () => _locked('verified'),
+                    child: Container(
+                      padding: const EdgeInsets.all(AppDimens.space4),
+                      decoration: BoxDecoration(color: AppColors.cardFillDark, border: Border.all(color: AppColors.cardBorderDark)),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  children: [
+                                    Text('ID-verified members only', style: AppTextStyles.body().copyWith(fontSize: 16)),
+                                    if (!widget.canUse('verified')) ...[
+                                      const SizedBox(width: 6),
+                                      const Icon(Icons.lock_outline, size: 14, color: AppColors.muted),
+                                    ],
+                                  ],
+                                ),
+                                const SizedBox(height: 4),
+                                Text(
+                                  widget.canUse('verified')
+                                      ? 'Off unless you turn it on. Your list draws from every compatible member.'
+                                      : 'Available on Gold and Platinum.',
+                                  style: AppTextStyles.secondary().copyWith(fontSize: 12.5),
+                                ),
+                              ],
+                            ),
+                          ),
+                          Switch(
+                            value: _verified,
+                            activeColor: AppColors.lime,
+                            onChanged: widget.canUse('verified') ? (v) => _changed(() => _verified = v) : null,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: AppDimens.space4),
+                  Text('Filters search every compatible member, not just today’s set.', style: AppTextStyles.secondary().copyWith(fontSize: 12.5)),
+                ],
+              ),
+            ),
+            Container(
+              padding: const EdgeInsets.fromLTRB(AppDimens.pageMargin, AppDimens.space3, AppDimens.pageMargin, AppDimens.space3),
+              decoration: BoxDecoration(border: Border(top: BorderSide(color: AppColors.cardBorderDark))),
+              child: Row(
+                children: [
+                  Expanded(flex: 2, child: SecondaryButton(label: 'RESET', onPressed: _reset)),
+                  const SizedBox(width: AppDimens.space3),
+                  Expanded(
+                    flex: 5,
+                    child: PrimaryButton(
+                      label: _counting
+                          ? 'COUNTING…'
+                          : _count == null
+                              ? 'SHOW MATCHES'
+                              : 'SHOW $_count ${_count == 1 ? 'MATCH' : 'MATCHES'}',
+                      onPressed: () => Navigator.of(context).pop((filters: _build(), ageLabel: _age)),
+                    ),
+                  ),
+                ],
+              ),
+            ),
           ],
         ),
       ),
     );
   }
-}
 
-/// Screen 66 — the filter sheet. Every filter is shown; the ones the
-/// member's plan doesn't include carry a lock and the plan that unlocks
-/// them, and tapping one offers the upgrade instead of silently doing
-/// nothing. Returns the new [MatchFilters] via `Navigator.pop`.
-class MatchFilterSheet extends StatefulWidget {
-  const MatchFilterSheet({super.key, required this.initial, required this.canUse, required this.onUpgrade});
-
-  final MatchFilters initial;
-  final bool Function(String filterName) canUse;
-  final VoidCallback onUpgrade;
-
-  @override
-  State<MatchFilterSheet> createState() => _MatchFilterSheetState();
-}
-
-class _MatchFilterSheetState extends State<MatchFilterSheet> {
-  late String? _gender = widget.initial.gender;
-  late String? _goal = widget.initial.goal;
-  late RangeValues _age = RangeValues(
-    (widget.initial.ageMin ?? _ageFloor).toDouble(),
-    (widget.initial.ageMax ?? _ageCeiling).toDouble(),
-  );
-  late String? _denomination = widget.initial.denomination;
-  late final TextEditingController _location = TextEditingController(text: widget.initial.location ?? '');
-  late String? _timeline = widget.initial.timeline;
-  late Set<String> _values = {...widget.initial.values};
-  late String? _faithLevel = widget.initial.faithLevel;
-  late bool _verified = widget.initial.verified;
-
-  static const _ageFloor = 18;
-  static const _ageCeiling = 70;
-
-  @override
-  void dispose() {
-    _location.dispose();
-    super.dispose();
-  }
-
-  Future<void> _lockedTap(String name) async {
-    final upgrade = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: AppColors.ink,
-        title: Text(MatchFilters.label(name), style: AppTextStyles.bodyBold()),
-        content: Text(
-          'This filter is on the ${tierDisplayName(MatchFilters.requiredTier(name))} plan and above.',
-          style: AppTextStyles.secondary(),
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Not now')),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: Text('Upgrade', style: AppTextStyles.bodyBold(color: AppColors.lime)),
+  Widget _group(String title, String filter, String anyLabel, List<String> options, String? selected, void Function(String?) set) {
+    final usable = widget.canUse(filter);
+    Widget chip(String label, bool on, VoidCallback onTap) => GestureDetector(
+          onTap: usable ? onTap : () => _locked(filter),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: AppDimens.space4, vertical: AppDimens.space3),
+            decoration: BoxDecoration(
+              color: on ? const Color(0xFF1E2208) : null,
+              border: Border.all(color: on ? AppColors.lime : AppColors.cream.withOpacity(0.25), width: on ? 1.5 : 1),
+            ),
+            child: Text(label, style: AppTextStyles.body(color: on ? AppColors.lime : AppColors.cream).copyWith(fontSize: 14.5)),
           ),
-        ],
-      ),
-    );
-    if (upgrade == true && mounted) widget.onUpgrade();
-  }
-
-  MatchFilters _build() {
-    final ageMin = _age.start.round();
-    final ageMax = _age.end.round();
-    return MatchFilters(
-      gender: _gender,
-      goal: _goal,
-      ageMin: ageMin > _ageFloor ? ageMin : null,
-      ageMax: ageMax < _ageCeiling ? ageMax : null,
-      denomination: _denomination,
-      location: _location.text.trim().isEmpty ? null : _location.text.trim(),
-      timeline: _timeline,
-      values: _values.toList(),
-      faithLevel: _faithLevel,
-      verified: _verified,
-    );
-  }
-
-  void _reset() {
-    setState(() {
-      _gender = null;
-      _goal = null;
-      _age = const RangeValues(_ageFloor * 1.0, _ageCeiling * 1.0);
-      _denomination = null;
-      _location.clear();
-      _timeline = null;
-      _values = {};
-      _faithLevel = null;
-      _verified = false;
-    });
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return SafeArea(
-      child: Padding(
-        padding: EdgeInsets.only(bottom: MediaQuery.of(context).viewInsets.bottom),
-        child: ConstrainedBox(
-          constraints: BoxConstraints(maxHeight: MediaQuery.of(context).size.height * 0.88),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const SizedBox(height: AppDimens.space2),
-              Container(
-                width: 40,
-                height: 4,
-                decoration: BoxDecoration(color: AppColors.muted.withOpacity(0.5), borderRadius: BorderRadius.circular(2)),
-              ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(AppDimens.pageMargin, AppDimens.space3, AppDimens.space2, 0),
-                child: Row(
-                  children: [
-                    Expanded(child: Text('Filter matches', style: AppTextStyles.displaySmall())),
-                    TextButton(onPressed: _reset, child: Text('Reset', style: AppTextStyles.bodyBold(color: AppColors.muted))),
-                  ],
-                ),
-              ),
-              Flexible(
-                child: ListView(
-                  shrinkWrap: true,
-                  padding: const EdgeInsets.fromLTRB(AppDimens.pageMargin, AppDimens.space2, AppDimens.pageMargin, AppDimens.space4),
-                  children: [
-                    _section('gender', _choices(ProfileOptions.genders, _gender, (v) => setState(() => _gender = v), 'gender')),
-                    _section('goal', _choices(ProfileOptions.goals, _goal, (v) => setState(() => _goal = v), 'goal')),
-                    _section(
-                      'age',
-                      Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            '${_age.start.round()} – ${_age.end.round() >= _ageCeiling ? '$_ageCeiling+' : _age.end.round()}',
-                            style: AppTextStyles.body(),
-                          ),
-                          RangeSlider(
-                            values: _age,
-                            min: _ageFloor.toDouble(),
-                            max: _ageCeiling.toDouble(),
-                            divisions: _ageCeiling - _ageFloor,
-                            activeColor: AppColors.lime,
-                            inactiveColor: AppColors.cardBorderDark,
-                            onChanged: widget.canUse('age') ? (v) => setState(() => _age = v) : null,
-                          ),
-                        ],
-                      ),
-                    ),
-                    _section('denomination',
-                        _choices(ProfileOptions.denominations, _denomination, (v) => setState(() => _denomination = v), 'denomination')),
-                    _section(
-                      'location',
-                      TextField(
-                        controller: _location,
-                        enabled: widget.canUse('location'),
-                        style: AppTextStyles.body(),
-                        decoration: InputDecoration(
-                          hintText: 'e.g. Lagos',
-                          hintStyle: AppTextStyles.secondary(),
-                          isDense: true,
-                          filled: true,
-                          fillColor: AppColors.cardFillDark,
-                          border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(AppDimens.radiusCard),
-                            borderSide: BorderSide(color: AppColors.cardBorderDark),
-                          ),
-                          enabledBorder: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(AppDimens.radiusCard),
-                            borderSide: BorderSide(color: AppColors.cardBorderDark),
-                          ),
-                          focusedBorder: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(AppDimens.radiusCard),
-                            borderSide: const BorderSide(color: AppColors.lime),
-                          ),
-                        ),
-                      ),
-                    ),
-                    _section('timeline', _choices(ProfileOptions.timelines, _timeline, (v) => setState(() => _timeline = v), 'timeline')),
-                    _section(
-                      'values',
-                      Wrap(
-                        spacing: AppDimens.space2,
-                        runSpacing: AppDimens.space2,
-                        children: [
-                          for (final v in ProfileOptions.withCurrent(ProfileOptions.coreValues, _values))
-                            _chip(
-                              v,
-                              selected: _values.contains(v),
-                              name: 'values',
-                              onTap: () => setState(() => _values.contains(v) ? _values.remove(v) : _values.add(v)),
-                            ),
-                        ],
-                      ),
-                    ),
-                    _section('faith_level',
-                        _choices(ProfileOptions.faithLevels, _faithLevel, (v) => setState(() => _faithLevel = v), 'faith_level')),
-                    _section(
-                      'verified',
-                      SwitchListTile(
-                        contentPadding: EdgeInsets.zero,
-                        activeColor: AppColors.lime,
-                        value: _verified,
-                        onChanged: widget.canUse('verified') ? (v) => setState(() => _verified = v) : null,
-                        title: Text('Only show verified members', style: AppTextStyles.body()),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(AppDimens.pageMargin, 0, AppDimens.pageMargin, AppDimens.space3),
-                child: PrimaryButton(label: 'Show matches', onPressed: () => Navigator.of(context).pop(_build())),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  /// A labelled block. When the plan doesn't include [name], the label
-  /// shows a lock and the plan that unlocks it, the control is dimmed,
-  /// and a tap anywhere on it explains the upgrade.
-  Widget _section(String name, Widget control) {
-    final usable = widget.canUse(name);
+        );
     return Padding(
-      padding: const EdgeInsets.only(top: AppDimens.space4),
+      padding: const EdgeInsets.only(top: AppDimens.space6),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             children: [
-              Text(MatchFilters.label(name).toUpperCase(), style: AppTextStyles.label(color: AppColors.muted)),
+              Text(title, style: AppTextStyles.label(color: AppColors.muted)),
               if (!usable) ...[
-                const SizedBox(width: AppDimens.space1),
+                const SizedBox(width: 6),
                 const Icon(Icons.lock_outline, size: 12, color: AppColors.muted),
                 const SizedBox(width: 4),
-                Text(
-                  '${tierDisplayName(MatchFilters.requiredTier(name))}+',
-                  style: AppTextStyles.label(color: AppColors.lime),
-                ),
+                Text('${tierDisplayName(MatchFilters.requiredTier(filter))}+', style: AppTextStyles.label(color: AppColors.lime)),
               ],
             ],
           ),
-          const SizedBox(height: AppDimens.space2),
-          if (usable)
-            control
-          else
-            GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTap: () => _lockedTap(name),
-              child: Opacity(opacity: 0.4, child: IgnorePointer(child: control)),
+          const SizedBox(height: AppDimens.space3),
+          Opacity(
+            opacity: usable ? 1 : 0.45,
+            child: Wrap(
+              spacing: AppDimens.space2,
+              runSpacing: AppDimens.space2,
+              children: [
+                chip(anyLabel, selected == null, () => _changed(() => set(null))),
+                for (final o in options) chip(o, selected?.toLowerCase() == o.toLowerCase(), () => _changed(() => set(o))),
+              ],
             ),
+          ),
         ],
-      ),
-    );
-  }
-
-  Widget _choices(List<String> options, String? selected, ValueChanged<String?> onSelect, String name) {
-    final all = ProfileOptions.withCurrent(options, [if (selected != null) selected]);
-    return Wrap(
-      spacing: AppDimens.space2,
-      runSpacing: AppDimens.space2,
-      children: [
-        for (final o in all)
-          _chip(o, selected: selected == o, name: name, onTap: () => onSelect(selected == o ? null : o)),
-      ],
-    );
-  }
-
-  Widget _chip(String label, {required bool selected, required String name, required VoidCallback onTap}) {
-    return GestureDetector(
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: AppDimens.space3, vertical: AppDimens.space2),
-        decoration: BoxDecoration(
-          color: selected ? AppColors.cardFillActive : AppColors.cardFillDark,
-          borderRadius: BorderRadius.circular(20),
-          border: Border.all(color: selected ? AppColors.lime : AppColors.cardBorderDark),
-        ),
-        child: Text(label, style: AppTextStyles.body(color: selected ? AppColors.lime : AppColors.cream)),
       ),
     );
   }

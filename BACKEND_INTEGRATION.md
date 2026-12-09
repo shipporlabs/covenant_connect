@@ -369,6 +369,42 @@ pull-to-refresh via `RefreshIndicator`; added on top of that:
   doing — the manual refresh button and pull-to-refresh gesture still
   report errors directly since those are user-initiated.
 
+## 0j. December 2026 — v3.6 Home (Daily Spark), Daily Matches, Member profile; photo upload format
+
+**Photo upload "Invalid body".** `/settings/media` now follows the v3.3
+guide §8 exactly: `upload_url { kind: main_photo|photo|video, ext }` →
+`{ upload_url, path, bucket }`; PUT; then `set_main { storage_path }` for
+the main photo or `add { kind, storage_path, bytes }` for the gallery;
+`delete { media_id }`. The main photo is its own slot (slot 1) on Photos.
+
+**Home (01–05).** `lib/widgets/daily_spark_card.dart` on
+`rpc('daily_spark_today')` / `rpc('answer_daily_spark', { _choice, _text })`:
+choice and written kinds, results bars with "· your pick", quiz tick,
+"Community results appear once 5 members have answered", streak and
+next-bonus hints, points toast; Home reloads the Spark and `GET /home`
+after answering. Tiles: Pray & Connect from `connect_usage`
+(`daily_limit - used_today`, "Unlimited"), Membership, Covenant Points.
+
+**Daily Matches (06–07).** Meter, Filters (full screen with the exact
+v3.6 values; "Show N matches" counts live), the member's own ID-verified
+switch (Gold/Platinum, off by default), New set (new seed), large cards
+with Verified badge, match %, quote, three "Why you match" lines (`reasons[].text`
+or plain strings), Pray & Connect / View full profile; locked cards
+blurred with "Upgrade to unlock".
+
+**Member profile (08–10).** Overview, "You both share" (`shared_answers`
+as a list), photos & intro video, Faith & intentions, What makes them,
+them, Their sound (`sound_*`), Contact locks (`contact_unlocked`,
+`phone_unlocked`), Contact Exchange (`phone_exchange_for`,
+`request_/respond_/revoke_phone_exchange`), Seek warm intro (checks for an
+existing request), Block or report, sticky Pray & Connect / Save.
+
+**Backend actions use `me.id` from `GET /home`** (cached per session in
+`HomeRepository.me()`), not the sign-in id: Pray & Connect inserts into
+`connection_requests` with the standard note; Save uses
+`candidate_key = md5(profile id)` (new `crypto` dependency) with 23505 =
+already saved; warm intro 23505 = already requested.
+
 ## 0i. December 2026 — v3.5 accounts, onboarding order, splash
 
 **Why "nothing was saved".** Three things, all fixed:
