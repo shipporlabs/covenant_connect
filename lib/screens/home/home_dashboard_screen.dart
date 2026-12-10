@@ -250,7 +250,9 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen> {
   }
 
   Widget _tiles(Profile? me) {
-    Widget tile(String label, String value, {Color? valueColor}) => Expanded(
+    Widget tile(String label, String value, {Color? valueColor, String? route}) => Expanded(
+          child: GestureDetector(
+          onTap: route == null ? null : () => context.push(route),
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: AppDimens.space3, vertical: AppDimens.space4),
             decoration: BoxDecoration(color: AppColors.cardFillDark, border: Border.all(color: AppColors.cardBorderDark)),
@@ -267,6 +269,7 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen> {
               ],
             ),
           ),
+          ),
         );
     return Row(
       children: [
@@ -274,7 +277,7 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen> {
         const SizedBox(width: AppDimens.space2),
         tile('MEMBERSHIP', tierDisplayName(me?.membershipTier), valueColor: AppColors.lime),
         const SizedBox(width: AppDimens.space2),
-        tile('COVENANT POINTS', '${_home?.pointsBalance ?? 0}'),
+        tile('COVENANT POINTS', '${_home?.pointsBalance ?? 0}', route: '/profile/points'),
       ],
     );
   }

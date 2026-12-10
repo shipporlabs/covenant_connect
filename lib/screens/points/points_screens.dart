@@ -1,23 +1,25 @@
-import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
-import 'package:url_launcher/url_launcher.dart';
+import '../../models/conversation.dart';
 import '../../models/points.dart';
+import '../../repositories/messaging_repository.dart';
 import '../../repositories/points_repository.dart';
-import '../../repositories/spotlight_repository.dart';
 import '../../services/backend_error.dart';
 import '../../theme/app_colors.dart';
 import '../../theme/app_dimens.dart';
 import '../../theme/app_text_styles.dart';
 import '../../widgets/screen_kit.dart';
+import '../../widgets/top_up_sheet.dart';
 
 // ── Shared ──────────────────────────────────────────────────────────────
 
-/// Loads the wallet and keeps it fresh for each Points screen.
+/// Loads `GET /settings/points` for each Points screen.
 mixin _WalletLoader<T extends StatefulWidget> on State<T> {
   final repository = PointsRepository();
   PointsWallet? wallet;
   bool loading = true;
+
+  int? get activityLimit => null;
 
   @override
   void initState() {
@@ -27,7 +29,7 @@ mixin _WalletLoader<T extends StatefulWidget> on State<T> {
 
   Future<void> reload() async {
     try {
-      final w = await repository.load();
+      final w = await repository.load(limit: activityLimit);
       if (mounted) setState(() => wallet = w);
     } catch (error) {
       if (mounted) BackendError.showSnackBar(context, error);
@@ -60,47 +62,48 @@ String _pts(int n) => '${formatCount(n)} pts';
 Widget _balanceLine(PointsWallet w) =>
     Text('Balance ${formatCount(w.total)} Points', style: AppTextStyles.heading(color: AppColors.lime));
 
-/// Spends Points on [unlock], from the wallet (56) or Unlocks (58).
-/// Returns true when something was unlocked.
-Future<bool> runUnlock(BuildContext context, PointsRepository repository, PointsWallet wallet, PointsUnlock unlock) async {
-  Future<bool?> ask(String title, String body, String yes) => showDialog<bool>(
-        context: context,
-        builder: (d) => AlertDialog(
-          backgroundColor: AppColors.ink,
-          shape: const RoundedRectangleBorder(),
-          title: Text(title, style: AppTextStyles.heading()),
-          content: Text(body, style: AppTextStyles.body(color: AppColors.muted)),
-          actions: [
-            TextButton(onPressed: () => Navigator.of(d).pop(false), child: Text('Not now', style: AppTextStyles.secondary())),
-            TextButton(
-              onPressed: () => Navigator.of(d).pop(true),
-              child: Text(yes, style: AppTextStyles.bodyBold(color: AppColors.lime)),
-            ),
-          ],
-        ),
-      );
-
-  if (wallet.total < unlock.cost) {
-    final buy = await ask(
-      'Not enough Points',
-      '${unlock.label} costs ${unlock.cost} Points. You have ${wallet.total}.',
-      'Buy Points',
+Future<bool?> _ask(BuildContext context, String title, String body, String yes) => showDialog<bool>(
+      context: context,
+      builder: (d) => AlertDialog(
+        backgroundColor: AppColors.ink,
+        shape: const RoundedRectangleBorder(),
+        title: Text(title, style: AppTextStyles.heading()),
+        content: Text(body, style: AppTextStyles.body(color: AppColors.muted)),
+        actions: [
+          TextButton(onPressed: () => Navigator.of(d).pop(false), child: Text('Not now', style: AppTextStyles.secondary())),
+          TextButton(
+            onPressed: () => Navigator.of(d).pop(true),
+            child: Text(yes, style: AppTextStyles.bodyBold(color: AppColors.lime)),
+          ),
+        ],
+      ),
     );
-    if (buy == true && context.mounted) context.push('/profile/points/buy');
+
+void _say(BuildContext context, String m) => ScaffoldMessenger.of(context)
+  ..hideCurrentSnackBar()
+  ..showSnackBar(SnackBar(content: Text(m)));
+
+/// Spends Points on [unlock] from the wallet (56) or Unlocks (58),
+/// following v3.9 §5–§6. Returns true when something was bought.
+Future<bool> runUnlock(BuildContext context, PointsRepository repository, PointsWallet wallet, PointsUnlock unlock) async {
+  if (wallet.isRunning(unlock.kind)) {
+    _say(context, '${shortLabelFor(unlock.kind)} is already running — no need to buy it again.');
     return false;
   }
   if (unlock.isPhone) {
-    final go = await ask(
+    final go = await _ask(
+      context,
       unlock.label,
       'Open a chat with someone you are connected with and tap Request numbers. '
-          '${unlock.cost} Points are taken when you ask and refunded if they decline.',
+          '${unlock.cost} Points are taken when you ask and come back if they decline.',
       'Go to chats',
     );
     if (go == true && context.mounted) context.go('/chats');
     return false;
   }
   if (unlock.isSpotlight) {
-    final go = await ask(
+    final go = await _ask(
+      context,
       unlock.label,
       'Open a match on the Matches tab and reveal their Spotlight there. It stays open for 30 days.',
       'Go to matches',
@@ -108,25 +111,108 @@ Future<bool> runUnlock(BuildContext context, PointsRepository repository, Points
     if (go == true && context.mounted) context.go('/matches');
     return false;
   }
-  final yes = await ask(
-    '${unlock.label}?',
-    '${unlock.blurb == null ? '' : '${unlock.blurb}. '}This uses ${unlock.cost} of your ${wallet.total} Points.',
-    'Unlock for ${unlock.cost} pts',
-  );
-  if (yes != true || !context.mounted) return false;
+
+  String? partnerId;
+  if (unlock.isChatUnlock) {
+    partnerId = await _pickChat(context, repository);
+    if (partnerId == null || !context.mounted) return false;
+  }
+
+  var balance = wallet.total;
+  if (balance < unlock.cost) {
+    final paid = await showTopUpSheet(context, cost: unlock.cost, what: shortLabelFor(unlock.kind));
+    if (paid == null || !context.mounted) return false;
+    balance = paid.walletTotal ?? balance + (paid.credits ?? 0);
+    final again = await _ask(
+      context,
+      '${formatCount(paid.credits ?? 0)} Points added',
+      '${unlock.label} now? It uses ${unlock.cost} of your ${formatCount(balance)} Points.',
+      'Unlock · ${unlock.cost} Points',
+    );
+    if (again != true || !context.mounted) return true;
+  } else {
+    final yes = await _ask(
+      context,
+      '${unlock.label}?',
+      '${unlock.blurb == null ? '' : '${unlock.blurb}\n\n'}This uses ${unlock.cost} of your ${formatCount(balance)} Points.',
+      'Unlock · ${unlock.cost} Points',
+    );
+    if (yes != true || !context.mounted) return false;
+  }
+
   try {
-    await repository.unlock(unlock);
-    if (context.mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('${unlock.label} is on.')));
+    if (partnerId != null) {
+      await repository.unlockChatThread(partnerId);
+    } else {
+      await repository.spend(unlock.kind);
     }
+    if (context.mounted) _say(context, '${shortLabelFor(unlock.kind)} is on.');
     return true;
   } catch (error) {
-    if (context.mounted) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(pointsErrorMessage(error, BackendError.messageFor(error)))));
+    if (!context.mounted) return false;
+    if (isNotEnoughPoints(error)) {
+      _say(context, 'You do not have enough Covenant Points. Top up to continue.');
+      final paid = await showTopUpSheet(context, cost: unlock.cost, what: shortLabelFor(unlock.kind));
+      return paid != null;
     }
+    _say(context, error is PointsSpendException ? error.message : BackendError.messageFor(error));
     return false;
   }
+}
+
+/// Chat extras are bought for one conversation (§6.3).
+Future<String?> _pickChat(BuildContext context, PointsRepository repository) async {
+  List<Conversation> chats;
+  Set<String> unlocked;
+  try {
+    final results = await Future.wait<Object>([
+      MessagingRepository().fetchConversations(),
+      repository.unlockedChatPartners().catchError((_) => <String>{}),
+    ]);
+    chats = (results[0] as ConversationsResult).conversations.where((c) => c.canMessage).toList();
+    unlocked = results[1] as Set<String>;
+  } catch (error) {
+    if (context.mounted) BackendError.showSnackBar(context, error);
+    return null;
+  }
+  if (!context.mounted) return null;
+  if (chats.isEmpty) {
+    _say(context, 'Chat extras are for a conversation. Connect with someone first.');
+    return null;
+  }
+  return showModalBottomSheet<String>(
+    context: context,
+    useRootNavigator: true,
+    backgroundColor: AppColors.ink,
+    shape: const RoundedRectangleBorder(),
+    builder: (sheet) => SafeArea(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(AppDimens.pageMargin, AppDimens.space4, AppDimens.pageMargin, AppDimens.space2),
+            child: Text('Which conversation?', style: AppTextStyles.heading()),
+          ),
+          Flexible(
+            child: ListView(
+              shrinkWrap: true,
+              children: [
+                for (final c in chats)
+                  ListTile(
+                    title: Text(c.partner.fullName ?? 'Member', style: AppTextStyles.body()),
+                    trailing: unlocked.contains(c.partner.id)
+                        ? Text('Unlocked', style: AppTextStyles.secondary(color: AppColors.lime))
+                        : null,
+                    onTap: unlocked.contains(c.partner.id) ? null : () => Navigator.of(sheet).pop(c.partner.id),
+                  ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    ),
+  );
 }
 
 class _Card extends StatelessWidget {
@@ -167,6 +253,8 @@ Widget _page(BuildContext context, {required String title, required Widget body}
 
 const _listPadding = EdgeInsets.fromLTRB(AppDimens.pageMargin, AppDimens.space3, AppDimens.pageMargin, AppDimens.space8);
 
+Widget _rule() => Divider(height: 1, thickness: 1, color: AppColors.cream.withOpacity(0.12));
+
 // ── 56 Wallet ───────────────────────────────────────────────────────────
 
 class PointsWalletScreen extends StatefulWidget {
@@ -189,6 +277,7 @@ class _PointsWalletScreenState extends State<PointsWalletScreen> with _WalletLoa
       body: SafeArea(
         child: loadingOr((w) {
           final breakdown = w.breakdown;
+          final allowance = w.allowanceLine;
           return ListView(
             padding: _listPadding,
             children: [
@@ -220,7 +309,12 @@ class _PointsWalletScreenState extends State<PointsWalletScreen> with _WalletLoa
                             crossAxisAlignment: CrossAxisAlignment.baseline,
                             textBaseline: TextBaseline.alphabetic,
                             children: [
-                              Text(formatCount(w.total), style: AppTextStyles.displayLarge().copyWith(fontSize: 52)),
+                              Flexible(
+                                child: FittedBox(
+                                  fit: BoxFit.scaleDown,
+                                  child: Text(formatCount(w.total), style: AppTextStyles.displayLarge().copyWith(fontSize: 52)),
+                                ),
+                              ),
                               const SizedBox(width: 8),
                               Text('Points', style: AppTextStyles.heading(color: AppColors.muted)),
                             ],
@@ -228,6 +322,10 @@ class _PointsWalletScreenState extends State<PointsWalletScreen> with _WalletLoa
                           if (breakdown != null) ...[
                             const SizedBox(height: AppDimens.space2),
                             Text(breakdown, style: AppTextStyles.body(color: AppColors.muted)),
+                          ],
+                          if (allowance != null) ...[
+                            const SizedBox(height: 4),
+                            Text(allowance, style: AppTextStyles.secondary()),
                           ],
                           const SizedBox(height: AppDimens.space2),
                           Text('Bought Points never expire', style: AppTextStyles.body(color: AppColors.lime)),
@@ -276,16 +374,25 @@ class _PointsWalletScreenState extends State<PointsWalletScreen> with _WalletLoa
                   const SizedBox(height: AppDimens.space2),
                 ],
               const SizedBox(height: AppDimens.space5),
-              const SectionLabel('Spend your Points', divider: true),
-              for (final u in w.unlocks.where((u) => !u.kind.contains('boost') && !u.kind.contains('viewer')))
+              Row(
+                children: [
+                  const Expanded(child: SectionLabel('Spend your Points')),
+                  GestureDetector(
+                    onTap: () => _open('/profile/points/unlocks'),
+                    child: Text('Details', style: AppTextStyles.secondary(color: AppColors.lime)),
+                  ),
+                ],
+              ),
+              const SizedBox(height: AppDimens.space3),
+              _rule(),
+              for (final u in w.unlocks)
                 _ArrowRow(
-                  label: u.listLabel,
-                  value: _pts(u.cost),
+                  label: shortLabelFor(u.kind),
+                  value: w.isRunning(u.kind) ? 'Active' : _pts(u.cost),
                   onTap: () async {
                     if (await runUnlock(context, repository, w, u)) reload();
                   },
                 ),
-              _ArrowRow(label: 'All unlocks', value: '', onTap: () => _open('/profile/points/unlocks')),
               const SizedBox(height: AppDimens.space6),
               Row(
                 children: [
@@ -344,92 +451,47 @@ class BuyPointsScreen extends StatefulWidget {
   State<BuyPointsScreen> createState() => _BuyPointsScreenState();
 }
 
-class _BuyPointsScreenState extends State<BuyPointsScreen> with _WalletLoader, WidgetsBindingObserver {
+class _BuyPointsScreenState extends State<BuyPointsScreen> with _WalletLoader {
   PointsBundle? _selected;
-  bool _starting = false;
-  bool _awaitingReturn = false;
-  bool _confirming = false;
-  String? _previousRowKey;
-
-  @override
-  void initState() {
-    super.initState();
-    WidgetsBinding.instance.addObserver(this);
-  }
-
-  @override
-  void dispose() {
-    WidgetsBinding.instance.removeObserver(this);
-    super.dispose();
-  }
-
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed && _awaitingReturn) {
-      _awaitingReturn = false;
-      _poll();
-    }
-  }
-
-  static String? _rowKey(List<Map<String, dynamic>> rows) {
-    if (rows.isEmpty) return null;
-    final r = rows.first;
-    return '${r['id'] ?? r['reference'] ?? ''}|${r['created_at'] ?? ''}';
-  }
+  String _currency = 'NGN';
+  String? _phase; // starting, paying, confirming
+  PointsPaymentFlow? _flow;
 
   Future<void> _pay(PointsBundle bundle) async {
-    setState(() => _starting = true);
+    final flow = PointsPaymentFlow(repository);
+    setState(() {
+      _selected = bundle;
+      _flow = flow;
+      _phase = 'starting';
+    });
     try {
-      try {
-        _previousRowKey = _rowKey((await repository.checkoutStatus()).latestPoints);
-      } catch (_) {
-        _previousRowKey = null;
+      final check = await flow.run(
+        bundle: bundle,
+        currency: _currency,
+        onOpened: () {
+          if (mounted) setState(() => _phase = 'paying');
+        },
+        onConfirming: () {
+          if (mounted) setState(() => _phase = 'confirming');
+        },
+      );
+      if (!mounted) return;
+      if (check.paid) {
+        context.pushReplacement('/profile/points/added', extra: repository.purchaseFrom(check, bundle, _currency));
+      } else if (check.failed) {
+        _say(context, paymentFailedMessage);
+      } else {
+        _say(context, stillConfirmingMessage);
       }
-      final url = await repository.startCheckout(bundle);
-      final opened = await launchUrl(Uri.parse(url), mode: LaunchMode.inAppBrowserView);
-      if (!opened) throw StateError('Could not open the Paystack page.');
-      _awaitingReturn = true;
     } catch (error) {
       if (mounted) BackendError.showSnackBar(context, error);
     } finally {
-      if (mounted) setState(() => _starting = false);
-    }
-  }
-
-  /// Every 3 seconds for up to 60 seconds (v3 guide), until the newest
-  /// Points purchase is no longer pending.
-  Future<void> _poll() async {
-    final bundle = _selected;
-    if (bundle == null || !mounted) return;
-    setState(() => _confirming = true);
-    try {
-      for (var i = 0; i < 20; i++) {
-        if (!mounted) return;
-        final status = await repository.checkoutStatus();
-        final rows = status.latestPoints;
-        final key = _rowKey(rows);
-        final state = rows.isEmpty ? null : rows.first['status']?.toString().toLowerCase();
-        if (key != null && key != _previousRowKey && state != null && state != 'pending') {
-          if (state == 'paid' || state == 'success' || state == 'completed' || state == 'active') {
-            final purchase = await repository.purchaseFrom(status, bundle);
-            if (mounted) context.pushReplacement('/profile/points/added', extra: purchase);
-          } else if (mounted) {
-            ScaffoldMessenger.of(context)
-                .showSnackBar(const SnackBar(content: Text("The payment didn't go through. You weren't charged for Points.")));
-          }
-          return;
-        }
-        await Future<void>.delayed(const Duration(seconds: 3));
-      }
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-          content: Text('Still waiting for Paystack to confirm. Your Points will appear in your wallet once it does.'),
-        ));
+        setState(() {
+          _phase = null;
+          _flow = null;
+        });
       }
-    } catch (error) {
-      if (mounted) BackendError.showSnackBar(context, error);
-    } finally {
-      if (mounted) setState(() => _confirming = false);
     }
   }
 
@@ -439,15 +501,29 @@ class _BuyPointsScreenState extends State<BuyPointsScreen> with _WalletLoader, W
       context,
       title: 'Buy Points',
       body: loadingOr((w) {
-        final bundles = w.bundles;
-        final selected = _selected ?? bundles.firstWhere((b) => b.popular, orElse: () => bundles.first);
+        final bundles = w.bundles.where((b) => b.minorFor(_currency) != null).toList();
+        if (bundles.isEmpty) {
+          return ListView(padding: _listPadding, children: [Text('No bundles in this currency.', style: AppTextStyles.secondary())]);
+        }
+        final selected = bundles.any((b) => b.id == _selected?.id)
+            ? _selected!
+            : bundles.firstWhere((b) => b.best, orElse: () => bundles.first);
+        final price = selected.minorFor(_currency) ?? 0;
         return ListView(
           padding: _listPadding,
           children: [
             Text('Points never expire. Pay once, use any time.', style: AppTextStyles.body(color: AppColors.muted)),
-            const SizedBox(height: AppDimens.space5),
+            const SizedBox(height: AppDimens.space4),
+            CurrencySwitch(value: _currency, onChanged: _phase == null ? (c) => setState(() => _currency = c) : null),
+            const SizedBox(height: AppDimens.space4),
             for (final b in bundles) ...[
-              _BundleCard(bundle: b, selected: b.id == selected.id, onTap: () => setState(() => _selected = b)),
+              BundleTile(
+                bundle: b,
+                currency: _currency,
+                large: true,
+                selected: b.id == selected.id,
+                onTap: _phase == null ? () => setState(() => _selected = b) : null,
+              ),
               const SizedBox(height: AppDimens.space3),
             ],
             const SizedBox(height: AppDimens.space2),
@@ -459,70 +535,29 @@ class _BuyPointsScreenState extends State<BuyPointsScreen> with _WalletLoader, W
                 children: [
                   Text('Paystack · card or transfer', style: AppTextStyles.heading()),
                   const SizedBox(height: 4),
-                  Text('Secure checkout in Naira', style: AppTextStyles.secondary()),
+                  Text(_currency == 'USD' ? 'Secure checkout in US dollars' : 'Secure checkout in Naira',
+                      style: AppTextStyles.secondary()),
                 ],
               ),
             ),
             const SizedBox(height: AppDimens.space5),
-            BigPrimaryButton(
-              label: _confirming
-                  ? 'Confirming payment…'
-                  : 'Pay ${formatNaira(selected.price, currency: selected.currency)} for ${formatCount(selected.points)} Points',
-              busy: _starting || _confirming,
-              onPressed: () {
-                _selected = selected;
-                _pay(selected);
-              },
-            ),
+            if (_phase == 'paying') ...[
+              Text('Finish paying on the Paystack page.', style: AppTextStyles.secondary()),
+              const SizedBox(height: AppDimens.space2),
+              BigSecondaryButton(label: "I've finished paying", onPressed: () => _flow?.checkNow()),
+            ] else
+              BigPrimaryButton(
+                label: _phase == 'confirming'
+                    ? 'Confirming your payment…'
+                    : 'Pay ${formatMoney(price, _currency)} for ${formatCount(selected.points)} Points',
+                busy: _phase != null,
+                onPressed: () => _pay(selected),
+              ),
             const SizedBox(height: AppDimens.space4),
             Center(child: Text('You will get a receipt by email.', style: AppTextStyles.secondary())),
           ],
         );
       }),
-    );
-  }
-}
-
-class _BundleCard extends StatelessWidget {
-  const _BundleCard({required this.bundle, required this.selected, required this.onTap});
-  final PointsBundle bundle;
-  final bool selected;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final tag = bundle.tagline;
-    return _Card(
-      tinted: selected,
-      onTap: onTap,
-      padding: const EdgeInsets.fromLTRB(20, 22, 20, 22),
-      child: Row(
-        children: [
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text('${formatCount(bundle.points)} Points', style: AppTextStyles.displayMedium()),
-                if (tag != null) ...[
-                  const SizedBox(height: 6),
-                  Text(tag, style: AppTextStyles.body(color: bundle.popular || selected ? AppColors.lime : AppColors.muted)),
-                ],
-              ],
-            ),
-          ),
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: [
-              Text(
-                formatNaira(bundle.price, currency: bundle.currency),
-                style: AppTextStyles.heading(color: selected ? AppColors.lime : AppColors.cream),
-              ),
-              const SizedBox(height: 6),
-              Text(selected ? 'Selected' : 'Select', style: AppTextStyles.body(color: AppColors.muted)),
-            ],
-          ),
-        ],
-      ),
     );
   }
 }
@@ -560,11 +595,14 @@ class _PointsUnlocksScreenState extends State<PointsUnlocksScreen> with _WalletL
                         height: 48,
                         decoration: const BoxDecoration(color: kTintFill, shape: BoxShape.circle),
                         alignment: Alignment.center,
-                        child: Container(
-                          width: 20,
-                          height: 20,
-                          decoration: BoxDecoration(shape: BoxShape.circle, border: Border.all(color: AppColors.lime, width: 2)),
-                        ),
+                        child: w.isRunning(u.kind)
+                            ? const Icon(Icons.check, color: AppColors.lime, size: 22)
+                            : Container(
+                                width: 20,
+                                height: 20,
+                                decoration:
+                                    BoxDecoration(shape: BoxShape.circle, border: Border.all(color: AppColors.lime, width: 2)),
+                              ),
                       ),
                       const SizedBox(width: AppDimens.space4),
                       Expanded(
@@ -579,12 +617,13 @@ class _PointsUnlocksScreenState extends State<PointsUnlocksScreen> with _WalletL
                           ],
                         ),
                       ),
+                      const SizedBox(width: AppDimens.space3),
                       Column(
                         crossAxisAlignment: CrossAxisAlignment.end,
                         children: [
                           Text(_pts(u.cost), style: AppTextStyles.heading(color: AppColors.lime)),
                           const SizedBox(height: 4),
-                          Text('Unlock', style: AppTextStyles.body(color: AppColors.muted)),
+                          Text(w.isRunning(u.kind) ? 'Active' : 'Unlock', style: AppTextStyles.body(color: AppColors.muted)),
                         ],
                       ),
                     ],
@@ -611,6 +650,9 @@ class ActiveBenefitsScreen extends StatefulWidget {
 
 class _ActiveBenefitsScreenState extends State<ActiveBenefitsScreen> with _WalletLoader {
   @override
+  int? get activityLimit => 100;
+
+  @override
   Widget build(BuildContext context) {
     return _page(
       context,
@@ -621,9 +663,7 @@ class _ActiveBenefitsScreenState extends State<ActiveBenefitsScreen> with _Walle
               Text('What your Points are doing right now.', style: AppTextStyles.body(color: AppColors.muted)),
               const SizedBox(height: AppDimens.space5),
               if (w.active.isEmpty)
-                _Card(
-                  child: Text('Nothing is running right now.', style: AppTextStyles.body(color: AppColors.muted)),
-                ),
+                _Card(child: Text('Nothing is running right now.', style: AppTextStyles.body(color: AppColors.muted))),
               for (final b in w.active) ...[
                 _Card(
                   tinted: true,
@@ -638,6 +678,10 @@ class _ActiveBenefitsScreenState extends State<ActiveBenefitsScreen> with _Walle
                       ),
                       const SizedBox(height: 4),
                       Text(b.leftLabel, style: AppTextStyles.body(color: AppColors.lime)),
+                      if (b.endsAt != null) ...[
+                        const SizedBox(height: 2),
+                        Text(formatUntil(b.endsAt!), style: AppTextStyles.secondary()),
+                      ],
                       const SizedBox(height: AppDimens.space3),
                       LinearProgressIndicator(
                         value: b.remainingFraction,
@@ -653,7 +697,7 @@ class _ActiveBenefitsScreenState extends State<ActiveBenefitsScreen> with _Walle
               if (w.ended.isNotEmpty) ...[
                 const SizedBox(height: AppDimens.space2),
                 const SectionLabel('Recently ended', divider: true),
-                for (final b in w.ended.take(6))
+                for (final b in w.ended)
                   Container(
                     padding: const EdgeInsets.symmetric(vertical: 18),
                     decoration: BoxDecoration(border: Border(bottom: BorderSide(color: AppColors.cream.withOpacity(0.12)))),
@@ -679,7 +723,7 @@ class _ActiveBenefitsScreenState extends State<ActiveBenefitsScreen> with _Walle
   }
 }
 
-// ── 60 Points activity ─────────────────────────────────────────────────
+// ── 60 Points activity (+ usage and payments, §8–§9.1) ─────────────────
 
 class PointsActivityScreen extends StatefulWidget {
   const PointsActivityScreen({super.key});
@@ -692,40 +736,73 @@ class _PointsActivityScreenState extends State<PointsActivityScreen> with _Walle
   String _filter = 'All';
 
   @override
+  int? get activityLimit => 100;
+
+  @override
   Widget build(BuildContext context) {
     return _page(
       context,
       title: 'Points activity',
       body: loadingOr((w) {
         final items = w.activity.where((a) => _filter == 'All' || (_filter == 'Earned' ? a.earned : !a.earned)).toList();
+        final payments = w.payments.where((p) => !p.status.contains('pending')).toList();
         return ListView(
           padding: _listPadding,
           children: [
             _balanceLine(w),
+            if (w.lifetimePurchased != null || w.lifetimeSpent != null || w.allowanceLine != null) ...[
+              const SizedBox(height: AppDimens.space3),
+              Row(
+                children: [
+                  if (w.lifetimePurchased != null) _Stat(label: 'Bought so far', value: formatCount(w.lifetimePurchased!)),
+                  if (w.lifetimeSpent != null) _Stat(label: 'Spent so far', value: formatCount(w.lifetimeSpent!)),
+                ],
+              ),
+              if (w.allowanceLine != null) ...[
+                const SizedBox(height: AppDimens.space2),
+                Text(w.allowanceLine!, style: AppTextStyles.secondary()),
+              ],
+            ],
             const SizedBox(height: AppDimens.space5),
             Wrap(
               spacing: 10,
+              runSpacing: 10,
               children: [
-                for (final f in const ['All', 'Earned', 'Spent'])
+                for (final f in const ['All', 'Earned', 'Spent', 'Payments'])
                   SquareChip(label: f, selected: f == _filter, onTap: () => setState(() => _filter = f)),
               ],
             ),
             const SizedBox(height: AppDimens.space3),
-            if (items.isEmpty)
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: AppDimens.space6),
-                child: Text('Nothing here yet.', style: AppTextStyles.secondary()),
-              )
-            else
-              for (final a in items) _ActivityRow(item: a),
-            const SizedBox(height: AppDimens.space6),
-            Center(
-              child: Text(
-                'Membership Points refresh monthly. Bought Points never expire.',
-                style: AppTextStyles.secondary(),
-                textAlign: TextAlign.center,
+            if (_filter == 'Payments') ...[
+              if (payments.isEmpty)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: AppDimens.space6),
+                  child: Text('No Points payments yet.', style: AppTextStyles.secondary()),
+                )
+              else
+                for (final p in payments) _PaymentRow(payment: p),
+              const SizedBox(height: AppDimens.space4),
+              Center(
+                child: Text('Points payments have no PDF receipt — the email is your receipt.',
+                    style: AppTextStyles.secondary(), textAlign: TextAlign.center),
               ),
-            ),
+            ] else ...[
+              if (items.isEmpty)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: AppDimens.space6),
+                  child: Text('Nothing here yet.', style: AppTextStyles.secondary()),
+                )
+              else
+                for (final a in items) _ActivityRow(item: a),
+              const SizedBox(height: AppDimens.space6),
+              Center(
+                child: Text(
+                  'Membership Points refresh monthly. Bought Points never expire.',
+                  style: AppTextStyles.secondary(),
+                  textAlign: TextAlign.center,
+                ),
+              ),
+            ],
           ],
         );
       }),
@@ -733,9 +810,38 @@ class _PointsActivityScreenState extends State<PointsActivityScreen> with _Walle
   }
 }
 
+class _Stat extends StatelessWidget {
+  const _Stat({required this.label, required this.value});
+  final String label;
+  final String value;
+
+  @override
+  Widget build(BuildContext context) {
+    return Expanded(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(label.toUpperCase(), style: AppTextStyles.label(color: AppColors.muted)),
+          const SizedBox(height: 2),
+          Text(value, style: AppTextStyles.heading()),
+        ],
+      ),
+    );
+  }
+}
+
 class _ActivityRow extends StatelessWidget {
   const _ActivityRow({required this.item});
   final PointsActivity item;
+
+  IconData get _icon => switch (item.kind) {
+        'purchase' => Icons.add,
+        'allowance' => Icons.calendar_month_outlined,
+        'reward' => Icons.local_fire_department_outlined,
+        'refund' => Icons.undo,
+        'admin' => Icons.volunteer_activism_outlined,
+        _ => item.earned ? Icons.add : Icons.remove,
+      };
 
   @override
   Widget build(BuildContext context) {
@@ -748,11 +854,8 @@ class _ActivityRow extends StatelessWidget {
           Container(
             width: 34,
             height: 34,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              color: plus ? kTintFill : AppColors.cream.withOpacity(0.06),
-            ),
-            child: Icon(plus ? Icons.add : Icons.remove, color: plus ? AppColors.lime : AppColors.muted, size: 22),
+            decoration: BoxDecoration(shape: BoxShape.circle, color: plus ? kTintFill : AppColors.cream.withOpacity(0.06)),
+            child: Icon(_icon, color: plus ? AppColors.lime : AppColors.muted, size: 20),
           ),
           const SizedBox(width: AppDimens.space4),
           Expanded(
@@ -766,8 +869,39 @@ class _ActivityRow extends StatelessWidget {
             ),
           ),
           Text(
-            '${plus ? '+' : ''}${formatCount(item.amount)}',
+            '${plus ? '+' : ''}${formatCount(item.delta)}',
             style: AppTextStyles.heading(color: plus ? AppColors.lime : AppColors.cream.withOpacity(0.8)),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _PaymentRow extends StatelessWidget {
+  const _PaymentRow({required this.payment});
+  final PointsPayment payment;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = payment;
+    return Container(
+      padding: const EdgeInsets.symmetric(vertical: 14),
+      decoration: BoxDecoration(border: Border(bottom: BorderSide(color: AppColors.cream.withOpacity(0.12)))),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('${formatCount(p.credits)} Points · ${formatMoney(p.amountMinor, p.currency)} · ${formatDay(p.at)}',
+                    style: AppTextStyles.body()),
+                if (p.failed) ...[
+                  const SizedBox(height: 2),
+                  Text("Payment didn't go through", style: AppTextStyles.secondary(color: AppColors.alert)),
+                ],
+              ],
+            ),
           ),
         ],
       ),
@@ -805,7 +939,7 @@ class PointsAddedScreen extends StatelessWidget {
         );
 
     final rows = <Widget>[
-      if (p.paid != null) row('Paid', formatNaira(p.paid!, currency: p.currency), bold: true, last: p.receipt == null),
+      if (p.paidMinor != null) row('Paid', formatMoney(p.paidMinor!, p.currency), bold: true, last: p.receipt == null),
       if (p.receipt != null) row('Receipt', p.receipt!, last: true),
     ];
 

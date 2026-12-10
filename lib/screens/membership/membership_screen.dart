@@ -100,8 +100,6 @@ class _MembershipScreenState extends State<MembershipScreen> with WidgetsBinding
 
   Future<void> _buyGoldPass() => _openCheckout(_repository.startGoldPassCheckout);
 
-  Future<void> _buyPoints(String bundle) => _openCheckout(() => _repository.startPointsCheckout(bundle: bundle));
-
   /// Polls `checkout-status` every 3 seconds for up to 60 seconds (20
   /// attempts) — exactly the guide's documented window. Stops early once
   /// [CheckoutStatus.isSettled], then reloads plans so the "current
@@ -140,35 +138,10 @@ class _MembershipScreenState extends State<MembershipScreen> with WidgetsBinding
     }
   }
 
+  /// v3.9: bundle ids are starter/regular/plus/max — the Buy Points
+  /// screen reads them from the server.
   Future<void> _openBuyPointsSheet() async {
-    // The guide confirms the request shape (`bundle` is a free-text
-    // identifier, e.g. `"240"`) but not the set of bundles actually on
-    // sale — these four are a placeholder guess for the picker until the
-    // team confirms the real list.
-    const bundles = ['60', '150', '240', '500'];
-    final chosen = await showModalBottomSheet<String>(
-      context: context,
-      backgroundColor: AppColors.ink,
-      builder: (context) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Padding(
-              padding: const EdgeInsets.all(AppDimens.space4),
-              child: Text('Buy Covenant Points', style: AppTextStyles.bodyBold()),
-            ),
-            for (final bundle in bundles)
-              ListTile(
-                title: Text('$bundle Points', style: AppTextStyles.body()),
-                trailing: const Icon(Icons.chevron_right, color: AppColors.lime),
-                onTap: () => context.pop(bundle),
-              ),
-            const SizedBox(height: AppDimens.space3),
-          ],
-        ),
-      ),
-    );
-    if (chosen != null) await _buyPoints(chosen);
+    await context.push('/profile/points/buy');
   }
 
   @override

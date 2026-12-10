@@ -3,11 +3,13 @@ import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../models/intro_exchange.dart';
+import '../repositories/points_repository.dart';
 import '../repositories/spotlight_repository.dart';
 import '../services/backend_error.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_dimens.dart';
 import '../theme/app_text_styles.dart';
+import 'top_up_sheet.dart';
 
 /// Number exchange strip at the top of a chat — screens 17–20, mobile
 /// API v3.7 §4.
@@ -39,13 +41,17 @@ class NumberExchangeStripState extends State<NumberExchangeStrip> {
   bool _busy = false;
   Timer? _timer;
 
-  static const _cost = 60;
+  final _pointsRepo = PointsRepository();
+
+  /// Price of `phone_exchange` from `unlocks` (v3.9 §5); 60 until loaded.
+  int _cost = 60;
 
   String get _first => widget.partnerName.trim().split(' ').first;
 
   @override
   void initState() {
     super.initState();
+    _loadCost();
     reload();
     _timer = Timer.periodic(const Duration(seconds: 30), (_) => reload());
   }
@@ -54,6 +60,18 @@ class NumberExchangeStripState extends State<NumberExchangeStrip> {
   void dispose() {
     _timer?.cancel();
     super.dispose();
+  }
+
+  Future<void> _loadCost() async {
+    try {
+      final w = await _pointsRepo.load(limit: 1);
+      if (mounted) {
+        setState(() {
+          _cost = w.costOf('phone_exchange') > 0 ? w.costOf('phone_exchange') : _cost;
+          _points = w.total;
+        });
+      }
+    } catch (_) {}
   }
 
   /// Also called by the chat when a message is refused for containing a
@@ -113,15 +131,62 @@ class NumberExchangeStripState extends State<NumberExchangeStrip> {
     }
   }
 
+  /// v3.9 §5. Short of Points → top-up sheet over the chat → after
+  /// payment, ask again (Points are taken the moment the request is
+  /// sent, so it's never sent automatically).
   Future<void> _request() async {
     if ((_points ?? 0) < _cost) {
-      context.push('/profile/points/buy');
+      await _topUp();
       return;
     }
-    await _act(() async {
+    await _send();
+  }
+
+  Future<void> _topUp() async {
+    final paid = await showTopUpSheet(context, cost: _cost, what: 'A number exchange');
+    if (paid == null || !mounted) {
+      await reload();
+      return;
+    }
+    setState(() => _points = paid.walletTotal ?? ((_points ?? 0) + (paid.credits ?? 0)));
+    final go = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: AppColors.ink,
+        title: Text('${paid.credits ?? 0} Points added', style: AppTextStyles.bodyBold()),
+        content: Text("Request $_first's number now?", style: AppTextStyles.secondary()),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Not now')),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text('Request numbers · $_cost Points', style: AppTextStyles.bodyBold(color: AppColors.lime)),
+          ),
+        ],
+      ),
+    );
+    if (go == true && mounted) await _send();
+  }
+
+  Future<void> _send() async {
+    setState(() => _busy = true);
+    var short = false;
+    try {
       await _repository.requestPhoneExchange(widget.partnerId);
       if (mounted) _show('Request sent to $_first.');
-    });
+    } catch (error) {
+      // The server is the judge (§5): the Points may have gone elsewhere.
+      if (isNotEnoughPoints(error)) {
+        short = true;
+        if (mounted) _show('You do not have enough Covenant Points. Top up to continue.');
+      } else if (mounted) {
+        _show(BackendError.messageFor(error));
+      }
+    } finally {
+      await reload();
+      await _loadCost();
+      if (mounted) setState(() => _busy = false);
+    }
+    if (short && mounted) await _topUp();
   }
 
   Future<void> _respond(bool accept) async {
@@ -160,11 +225,13 @@ class NumberExchangeStripState extends State<NumberExchangeStrip> {
     final x = _x;
 
     if (x == null) {
-      final short = (_points ?? 0) < _cost;
+      final short = _points != null && _points! < _cost;
       return _Strip(
         icon: Icons.smartphone,
-        text: 'Ready to swap numbers? Both of you must agree — $_cost Covenant Points, refunded if $_first declines.',
-        trailing: _Pill(label: short ? 'TOP UP' : 'REQUEST NUMBERS', outlined: true, onTap: _busy ? null : _request),
+        text: short
+            ? 'You have $_points Points. A number exchange is $_cost.'
+            : 'Ready to swap numbers? Both of you must agree — $_cost Covenant Points, refunded if $_first declines.',
+        trailing: _Pill(label: short ? 'TOP UP TO REQUEST' : 'REQUEST NUMBERS', outlined: true, onTap: _busy ? null : _request),
       );
     }
     if (x.pending && x.askedBy(widget.myProfileId)) {

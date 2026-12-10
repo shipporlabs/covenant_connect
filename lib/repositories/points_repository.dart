@@ -1,31 +1,24 @@
 import 'package:supabase_flutter/supabase_flutter.dart';
-import '../models/checkout_status.dart';
-import '../models/intro_exchange.dart';
 import '../models/points.dart';
+import '../services/public_api_client.dart';
 import 'home_repository.dart';
-import 'membership_repository.dart';
-import 'settings_repository.dart';
-import 'spotlight_repository.dart';
 
-/// Covenant Points screens 56–61.
+/// Covenant Points — mobile API v3.9.
 ///
-/// Reads `GET /settings/points`; if that section can't be read, the
-/// balance comes from `my_credit_wallet` and active benefits from
-/// `my_boosts`, with the design's unlocks and bundles. Buying goes
-/// through Paystack (`POST /checkout { kind: points, bundle }`) and
-/// `GET /checkout-status`.
+/// §2 `GET /settings/points` for everything on the Points screens.
+/// §4 `POST /checkout { kind: points, bundle, currency, return_url }` →
+///    Paystack → `GET /checkout-status?reference=`.
+/// §6.1 `POST /settings/points { kind, target_id? }` for boosts.
+/// §6.3 `rpc('unlock_chat_thread', { _partner_id })` for chat extras.
+/// The number exchange itself stays `request_phone_exchange` (v3.7).
 class PointsRepository {
-  PointsRepository({
-    SettingsRepository? settings,
-    SpotlightRepository? spotlight,
-    MembershipRepository? membership,
-  })  : _settings = settings ?? SettingsRepository(),
-        _spotlight = spotlight ?? SpotlightRepository(),
-        _membership = membership ?? MembershipRepository();
+  PointsRepository({PublicApiClient? apiClient}) : _api = apiClient ?? PublicApiClient();
 
-  final SettingsRepository _settings;
-  final SpotlightRepository _spotlight;
-  final MembershipRepository _membership;
+  final PublicApiClient _api;
+
+  static const returnUrl = 'https://covenantconnect.app/dashboard/wallet?paid=1';
+
+  SupabaseClient get _client => Supabase.instance.client;
 
   Future<String?> _planName() async {
     try {
@@ -39,58 +32,109 @@ class PointsRepository {
     }
   }
 
-  Future<PointsWallet> load() async {
-    final plan = await _planName();
+  /// [limit] 1–100 for the activity list (default 50 on the server).
+  Future<PointsWallet> load({int? limit}) async {
+    final results = await Future.wait<Object?>([
+      _api.get('/api/public/mobile/settings/points', query: {if (limit != null) 'limit': '$limit'}),
+      _planName(),
+    ]);
+    return PointsWallet.fromSection(results[0] as Map<String, dynamic>, planName: results[1] as String?);
+  }
+
+  /// Quick balance (§2): `rpc('my_credit_wallet')` → total.
+  Future<int> balance() async {
+    final raw = await _client.rpc('my_credit_wallet');
+    final row = raw is List ? (raw.isEmpty ? null : raw.first) : raw;
+    if (row is Map && row['total'] is num) return (row['total'] as num).toInt();
+    return 0;
+  }
+
+  /// §6.1 — boosts, extra Pray & Connect, viewer insight, warm-intro
+  /// priority, and `spotlight_reveal` with [targetId]. Returns the new
+  /// balance. Refusals come back as [PointsSpendException].
+  Future<int?> spend(String kind, {String? targetId}) async {
     try {
-      final section = await _settings.fetchPoints();
-      final wallet = PointsWallet.fromSection(section, planName: plan);
-      if (section.isNotEmpty) return wallet;
-    } catch (_) {
-      // Fall through to the RPCs below.
+      final r = await _api.post('/api/public/mobile/settings/points', {
+        'kind': kind,
+        if (targetId != null) 'target_id': targetId,
+      });
+      final wallet = r['wallet'];
+      return wallet is Map && wallet['total'] is num ? (wallet['total'] as num).toInt() : null;
+    } on PublicApiException catch (e) {
+      throw PointsSpendException.from(e) ?? e;
     }
-    final total = await _spotlight.myPoints().catchError((_) => 0);
-    final boosts = await _spotlight.myBoosts().catchError((_) => <Boost>[]);
-    final active = <PointsBenefit>[];
-    for (final b in boosts) {
-      final benefit = PointsBenefit.fromMap({'kind': b.kind, 'expires_at': b.expiresAt?.toIso8601String()});
-      if (benefit.isActive) active.add(benefit);
-    }
-    return PointsWallet(total: total, planName: plan, active: active);
   }
 
-  /// Spends Points on [unlock]. Warm-intro priority uses the confirmed
-  /// `buy_boost('intro_priority')`; the rest go to `POST /settings/points
-  /// { kind, target_id? }`.
-  Future<void> unlock(PointsUnlock unlock, {String? targetId}) async {
-    if (unlock.isIntro) {
-      await _spotlight.buyBoost('intro_priority');
-      return;
+  /// §6.3 — 40 Points once per conversation; again for the same one is free.
+  Future<void> unlockChatThread(String partnerId) async {
+    try {
+      await _client.rpc('unlock_chat_thread', params: {'_partner_id': partnerId});
+    } on PostgrestException catch (e) {
+      if (e.message.toLowerCase().contains('enough credits')) throw PointsSpendException.notEnough();
+      rethrow;
     }
-    await _settings.spendPoints(unlock.kind, targetId: targetId);
   }
 
-  Future<String> startCheckout(PointsBundle bundle) =>
-      _membership.startPointsCheckout(bundle: bundle.id, currency: bundle.currency);
-
-  Future<CheckoutStatus> checkoutStatus() => _membership.checkoutStatus();
-
-  /// Builds screen 61's details from a settled checkout.
-  Future<PointsPurchase> purchaseFrom(CheckoutStatus status, PointsBundle bundle) async {
-    final row = status.latestPoints.isNotEmpty ? status.latestPoints.first : const <String, dynamic>{};
-    int? n(Object? v) => v is num ? v.toInt() : (v is String ? int.tryParse(v) : null);
-    var paid = n(row['amount']) ?? n(row['price']);
-    final kobo = n(row['amount_kobo']);
-    if (paid == null && kobo != null) paid = kobo ~/ 100;
-    final wallet = status.wallet;
-    var balance = wallet == null ? null : (n(wallet['total']) ?? n(wallet['balance']));
-    balance ??= await _spotlight.myPoints().then<int?>((v) => v).catchError((_) => null);
-    return PointsPurchase(
-      points: n(row['points']) ?? n(row['credits']) ?? bundle.points,
-      paid: paid ?? bundle.price,
-      currency: (row['currency'] ?? bundle.currency).toString(),
-      receipt: (row['receipt_number'] ?? row['invoice_number'] ?? row['reference'] ?? row['provider_reference'])?.toString(),
-      newBalance: balance,
-      email: Supabase.instance.client.auth.currentUser?.email,
-    );
+  Future<Set<String>> unlockedChatPartners() async {
+    final rows = await _client.from('chat_thread_unlocks').select('partner_id');
+    return (rows as List).whereType<Map>().map((r) => r['partner_id'].toString()).toSet();
   }
+
+  /// §4.1. Returns the Paystack page and this payment's reference.
+  Future<({String url, String reference})> startCheckout(PointsBundle bundle, String currency) async {
+    final r = await _api.post('/api/public/mobile/checkout', {
+      'kind': 'points',
+      'bundle': bundle.id,
+      'currency': currency,
+      'return_url': returnUrl,
+    });
+    final url = (r['url'] ?? '').toString();
+    final reference = (r['reference'] ?? '').toString();
+    if (url.isEmpty) throw StateError("Couldn't open the payment page. Please try again.");
+    return (url: url, reference: reference);
+  }
+
+  /// §4.3 — has this one payment gone through?
+  Future<PaymentCheck> checkPayment(String reference) async {
+    final r = await _api.get('/api/public/mobile/checkout-status', query: {'reference': reference});
+    return PaymentCheck.fromStatus(r);
+  }
+
+  PointsPurchase purchaseFrom(PaymentCheck check, PointsBundle bundle, String currency) => PointsPurchase(
+        points: check.credits ?? bundle.points,
+        paidMinor: check.amountMinor ?? bundle.minorFor(currency),
+        currency: check.currency ?? currency,
+        receipt: check.reference,
+        newBalance: check.walletTotal,
+        email: _client.auth.currentUser?.email,
+      );
 }
+
+/// §6.1 refusals. Switch on [code], not the HTTP status (402 is used for
+/// both): `not_enough_points` → offer a top-up; `rejected` → show
+/// [message], nothing was taken.
+class PointsSpendException implements Exception {
+  PointsSpendException(this.code, this.message);
+
+  factory PointsSpendException.notEnough() =>
+      PointsSpendException('not_enough_points', 'You do not have enough Covenant Points. Top up to continue.');
+
+  final String code;
+  final String message;
+
+  bool get notEnough => code == 'not_enough_points';
+
+  static PointsSpendException? from(PublicApiException e) {
+    final code = e.errorCode ?? '';
+    if (code == 'not_enough_points') return PointsSpendException.notEnough();
+    if (code == 'rejected') return PointsSpendException('rejected', e.message ?? "That can't be bought right now.");
+    return null;
+  }
+
+  @override
+  String toString() => message;
+}
+
+/// True for the server's "not enough credits" answer from any call.
+bool isNotEnoughPoints(Object error) =>
+    (error is PointsSpendException && error.notEnough) || error.toString().toLowerCase().contains('enough credits');

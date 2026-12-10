@@ -3,11 +3,13 @@ import 'package:go_router/go_router.dart';
 import '../../config/app_config.dart';
 import '../../models/intro_exchange.dart';
 import '../../models/profile.dart';
+import '../../repositories/points_repository.dart';
 import '../../repositories/spotlight_repository.dart';
 import '../../services/backend_error.dart';
 import '../../theme/app_colors.dart';
 import '../../theme/app_dimens.dart';
 import '../../theme/app_text_styles.dart';
+import '../../widgets/top_up_sheet.dart';
 import '../../widgets/app_button.dart';
 import '../../widgets/member_avatar.dart';
 
@@ -108,8 +110,11 @@ class _WarmIntroScreenState extends State<WarmIntroScreen> {
 
   Future<void> _jumpQueue() async {
     if (_points < _priorityCost) {
-      context.push('/profile/points/buy');
-      return;
+      // v3.9 §5: same top-up path as the number exchange, then ask again.
+      final paid = await showTopUpSheet(context, cost: _priorityCost, what: 'Warm-intro priority');
+      if (paid == null || !mounted) return;
+      setState(() => _points = paid.walletTotal ?? _points + (paid.credits ?? 0));
+      if (_points < _priorityCost) return;
     }
     final ok = await showDialog<bool>(
       context: context,
@@ -129,11 +134,11 @@ class _WarmIntroScreenState extends State<WarmIntroScreen> {
     if (ok != true) return;
     setState(() => _buying = true);
     try {
-      await _repository.buyBoost('intro_priority');
+      await PointsRepository().spend('intro_priority');
       if (mounted) _show('Your warm-intro requests now go to the front of the queue.');
       await _load();
     } catch (error) {
-      if (mounted) _show(pointsErrorMessage(error, BackendError.messageFor(error)));
+      if (mounted) _show(error is PointsSpendException ? error.message : pointsErrorMessage(error, BackendError.messageFor(error)));
     } finally {
       if (mounted) setState(() => _buying = false);
     }

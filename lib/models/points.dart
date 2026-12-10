@@ -1,9 +1,8 @@
-/// Covenant Points — screens 56–61. Read from `GET /settings/points`
-/// (wallet, monthly_allowance, active_benefits, unlocks, bundles,
-/// activity). The guide names those parts but not every field inside
-/// them, so parsing accepts the likely spellings, and the unlock list
-/// and bundles fall back to the ones in the design when the server
-/// doesn't send them.
+/// Covenant Points — mobile API v3.9. Everything comes from
+/// `GET /settings/points` (§2): wallet, monthly_allowance,
+/// active_benefits, unlocks, bundles, activity, usage, purchases.
+/// Prices and wording come from the server; the lists below are only a
+/// fallback for when the section can't be read.
 
 int? _int(Object? v) {
   if (v is num) return v.toInt();
@@ -11,76 +10,58 @@ int? _int(Object? v) {
   return null;
 }
 
-int? _first(Map m, List<String> keys) {
-  for (final k in keys) {
-    final v = _int(m[k]);
-    if (v != null) return v;
-  }
-  return null;
+String? _str(Object? v) {
+  if (v == null) return null;
+  final s = v.toString().trim();
+  return s.isEmpty ? null : s;
 }
 
-String? _str(Map m, List<String> keys) {
-  for (final k in keys) {
-    final v = m[k];
-    if (v != null && v.toString().trim().isNotEmpty) return v.toString();
-  }
-  return null;
-}
-
-DateTime? _date(Map m, List<String> keys) {
-  final s = _str(m, keys);
-  return s == null ? null : DateTime.tryParse(s);
-}
+DateTime? _date(Object? v) => _str(v) == null ? null : DateTime.tryParse(v.toString());
 
 List<Map<String, dynamic>> _list(Object? raw) =>
     raw is List ? raw.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList() : const [];
 
-/// How long each benefit lasts, for the progress bars (screen 59 note).
-Duration? benefitLength(String kind) {
-  final k = kind.toLowerCase();
-  if (k.contains('intro')) return const Duration(days: 14);
-  if (k.contains('spotlight') || k.contains('reveal')) return const Duration(days: 30);
-  if (k.contains('boost') || k.contains('viewer') || k.contains('insight')) return const Duration(hours: 24);
-  return null;
-}
+Map<String, dynamic> _map(Object? raw) => raw is Map ? Map<String, dynamic>.from(raw) : <String, dynamic>{};
 
-String _labelFor(String kind) {
-  final k = kind.toLowerCase();
-  if (k.contains('intro')) return 'Warm-intro priority';
-  if (k.contains('spotlight') || k.contains('reveal')) return 'Spotlight reveal';
-  if (k.contains('viewer') || k.contains('insight')) return 'Viewer insight';
-  if (k.contains('boost')) return 'Profile boost';
-  if (k.contains('connect')) return 'Extra Pray & Connect';
-  if (k.contains('phone')) return 'Phone number shared';
-  if (kind.isEmpty) return 'Points';
-  final t = kind.replaceAll('_', ' ');
-  return t[0].toUpperCase() + t.substring(1);
-}
+/// How long each extra lasts (v3.9 §6).
+Duration? benefitLength(String kind) => switch (kind) {
+      'intro_priority' => const Duration(days: 14),
+      'spotlight_reveal' => const Duration(days: 30),
+      'profile_boost' || 'viewer_insight' || 'extra_connect' => const Duration(hours: 24),
+      _ => null,
+    };
+
+/// Short names used on the wallet, benefits and activity screens.
+String shortLabelFor(String kind) => switch (kind) {
+      'phone_exchange' => 'Share phone number',
+      'chat_unlock' => 'Chat extras',
+      'extra_connect' => 'Extra Pray & Connect',
+      'spotlight_reveal' => 'Spotlight reveal',
+      'profile_boost' => 'Profile boost',
+      'viewer_insight' => 'Viewer insight',
+      'intro_priority' => 'Warm-intro priority',
+      _ => kind.isEmpty ? 'Points' : (kind[0].toUpperCase() + kind.substring(1)).replaceAll('_', ' '),
+    };
 
 class PointsUnlock {
-  const PointsUnlock({required this.kind, required this.label, required this.cost, this.blurb, this.shortLabel});
+  const PointsUnlock({required this.kind, required this.label, required this.cost, this.blurb});
   final String kind;
   final String label;
   final int cost;
   final String? blurb;
 
-  /// The wallet's "Spend your Points" list uses shorter names.
-  final String? shortLabel;
+  /// Need somewhere else in the app to be bought (§6.2, §6.3, §6.1 target).
+  bool get isPhone => kind == 'phone_exchange';
+  bool get isChatUnlock => kind == 'chat_unlock';
+  bool get isSpotlight => kind == 'spotlight_reveal';
 
-  String get listLabel => shortLabel ?? label;
-
-  bool get isPhone => kind.contains('phone');
-  bool get isSpotlight => kind.contains('spotlight') || kind.contains('reveal');
-  bool get isIntro => kind.contains('intro');
+  /// Bought straight from the Points screens with `POST /settings/points`.
+  bool get buyableHere => !isPhone && !isChatUnlock && !isSpotlight;
 
   static const defaults = [
     PointsUnlock(kind: 'phone_exchange', label: 'Share phone number', cost: 60, blurb: 'Both of you must accept'),
-    PointsUnlock(
-        kind: 'extra_connect',
-        label: 'Extra Pray & Connect',
-        shortLabel: 'Extra Pray & Connect today',
-        cost: 15,
-        blurb: 'One more request today'),
+    PointsUnlock(kind: 'chat_unlock', label: 'Chat extras', cost: 40, blurb: 'Reactions, read receipts and typing in one chat'),
+    PointsUnlock(kind: 'extra_connect', label: 'Extra Pray & Connect', cost: 15, blurb: 'One more request today'),
     PointsUnlock(kind: 'spotlight_reveal', label: 'Early Spotlight reveal', cost: 25, blurb: 'See a Spotlight for 30 days'),
     PointsUnlock(kind: 'profile_boost', label: '24-hour profile boost', cost: 50, blurb: 'Top of matches for a day'),
     PointsUnlock(kind: 'viewer_insight', label: '24-hour viewer insight', cost: 35, blurb: 'See everyone who viewed you'),
@@ -88,26 +69,21 @@ class PointsUnlock {
   ];
 
   static PointsUnlock? fromMap(Map<String, dynamic> m) {
-    final kind = _str(m, ['kind', 'key', 'id', 'type']) ?? '';
-    final cost = _first(m, ['cost', 'points', 'price', 'amount']);
-    if (kind.isEmpty || cost == null) return null;
-    return PointsUnlock(
-      kind: kind,
-      label: _str(m, ['label', 'title', 'name']) ?? _labelFor(kind),
-      cost: cost,
-      blurb: _str(m, ['blurb', 'description', 'subtitle']),
-    );
+    final kind = _str(m['kind']);
+    final cost = _int(m['cost']);
+    if (kind == null || cost == null) return null;
+    return PointsUnlock(kind: kind, label: _str(m['label']) ?? shortLabelFor(kind), cost: cost, blurb: _str(m['blurb']));
   }
 }
 
 class PointsBenefit {
-  const PointsBenefit({required this.kind, required this.label, this.cost, this.startedAt, this.endsAt});
+  const PointsBenefit({required this.kind, this.targetId, this.cost, this.endsAt});
   final String kind;
-  final String label;
+  final String? targetId;
   final int? cost;
-  final DateTime? startedAt;
   final DateTime? endsAt;
 
+  String get label => shortLabelFor(kind);
   bool get isActive => endsAt == null || endsAt!.isAfter(DateTime.now());
 
   String get leftLabel {
@@ -120,213 +96,352 @@ class PointsBenefit {
     return '${left.inMinutes.clamp(1, 59)} min left';
   }
 
-  /// Share of the benefit still to run (the lime part of the bar).
+  /// Share still to run (the lime part of the bar).
   double get remainingFraction {
     final end = endsAt;
-    if (end == null) return 1;
-    final start = startedAt ?? (benefitLength(kind) == null ? null : end.subtract(benefitLength(kind)!));
-    if (start == null) return 1;
-    final total = end.difference(start).inSeconds;
-    if (total <= 0) return 0;
-    return (end.difference(DateTime.now()).inSeconds / total).clamp(0.0, 1.0);
+    final length = benefitLength(kind);
+    if (end == null || length == null) return 1;
+    return (end.difference(DateTime.now()).inSeconds / length.inSeconds).clamp(0.0, 1.0);
   }
 
-  factory PointsBenefit.fromMap(Map<String, dynamic> m) {
-    final kind = _str(m, ['kind', 'type', 'key']) ?? '';
-    return PointsBenefit(
-      kind: kind,
-      label: _str(m, ['label', 'title', 'name']) ?? _labelFor(kind),
-      cost: _first(m, ['cost', 'points', 'spent']),
-      startedAt: _date(m, ['started_at', 'starts_at', 'created_at', 'purchased_at']),
-      endsAt: _date(m, ['expires_at', 'ends_at', 'ended_at', 'until']),
-    );
-  }
+  factory PointsBenefit.fromMap(Map<String, dynamic> m, {int? cost}) => PointsBenefit(
+        kind: _str(m['kind']) ?? '',
+        targetId: _str(m['target_id']),
+        cost: cost,
+        endsAt: _date(m['expires_at']),
+      );
 }
 
 class PointsBundle {
-  const PointsBundle({required this.id, required this.points, required this.price, this.currency = 'NGN', this.tagline, this.popular = false});
+  const PointsBundle({
+    required this.id,
+    required this.points,
+    required this.ngnMinor,
+    this.usdMinor,
+    this.tagline,
+    this.best = false,
+  });
+
+  /// starter / regular / plus / max (v3.9 §3).
   final String id;
   final int points;
-  final int price;
-  final String currency;
+  final int ngnMinor;
+  final int? usdMinor;
   final String? tagline;
-  final bool popular;
+  final bool best;
+
+  int? minorFor(String currency) => currency == 'USD' ? usdMinor : ngnMinor;
 
   static const defaults = [
-    PointsBundle(id: '80', points: 80, price: 2200, tagline: 'Starter'),
-    PointsBundle(id: '240', points: 240, price: 6000, tagline: 'Most popular · 9% extra', popular: true),
-    PointsBundle(id: '500', points: 500, price: 11500, tagline: 'Best value · 15% extra'),
-    PointsBundle(id: '1000', points: 1000, price: 21000, tagline: 'For the long journey'),
+    PointsBundle(id: 'starter', points: 50, ngnMinor: 100000, usdMinor: 150, tagline: 'Try one unlock'),
+    PointsBundle(id: 'regular', points: 150, ngnMinor: 250000, usdMinor: 350, tagline: 'Most popular', best: true),
+    PointsBundle(id: 'plus', points: 400, ngnMinor: 600000, usdMinor: 800, tagline: 'Better value'),
+    PointsBundle(id: 'max', points: 1000, ngnMinor: 1250000, usdMinor: 1600, tagline: 'Best value'),
   ];
 
   static PointsBundle? fromMap(Map<String, dynamic> m) {
-    final points = _first(m, ['points', 'credits', 'amount_points']);
-    if (points == null) return null;
-    var price = _first(m, ['price', 'amount', 'price_ngn', 'naira']);
-    final kobo = _first(m, ['price_kobo', 'amount_kobo']);
-    if (price == null && kobo != null) price = kobo ~/ 100;
-    if (price == null) return null;
-    final bonus = _first(m, ['bonus_percent', 'extra_percent', 'bonus']);
-    var tag = _str(m, ['tagline', 'label', 'description', 'subtitle']);
-    final popular = m['popular'] == true || m['most_popular'] == true || (tag ?? '').toLowerCase().contains('popular');
-    if (tag == null && bonus != null && bonus > 0) tag = '$bonus% extra';
+    final id = _str(m['id']);
+    final points = _int(m['credits']);
+    final ngn = _int(m['ngn']);
+    if (id == null || points == null || ngn == null) return null;
     return PointsBundle(
-      id: _str(m, ['bundle', 'id', 'key']) ?? '$points',
+      id: id,
       points: points,
-      price: price,
-      currency: _str(m, ['currency']) ?? 'NGN',
-      tagline: tag,
-      popular: popular,
+      ngnMinor: ngn,
+      usdMinor: _int(m['usd']),
+      tagline: _str(m['tagline']),
+      best: m['best'] == true,
     );
   }
 }
 
 class PointsActivity {
-  const PointsActivity({required this.label, required this.amount, required this.at});
+  const PointsActivity({required this.label, required this.delta, required this.kind, required this.at, this.balanceAfter});
   final String label;
-  final int amount;
-  final DateTime at;
+  final int delta;
 
-  bool get earned => amount > 0;
+  /// purchase, allowance, reward, refund, admin, spend.
+  final String kind;
+  final DateTime at;
+  final int? balanceAfter;
+
+  bool get earned => delta > 0;
 
   static PointsActivity? fromMap(Map<String, dynamic> m) {
-    var amount = _first(m, ['amount', 'delta', 'points', 'change', 'credits']);
-    if (amount == null) return null;
-    final dir = (_str(m, ['direction', 'type', 'entry_type']) ?? '').toLowerCase();
-    if (amount > 0 && (dir == 'debit' || dir == 'spend' || dir == 'spent')) amount = -amount;
-    final kind = _str(m, ['kind', 'reason', 'source']) ?? '';
-    var label = _str(m, ['label', 'description', 'title', 'note']);
-    if (label == null) {
-      final k = kind.toLowerCase();
-      if (k.contains('purchase') || k.contains('bought') || k.contains('buy')) {
-        label = 'Bought $amount Points';
-      } else if (k.contains('monthly') || k.contains('allowance') || k.contains('membership')) {
-        label = 'Monthly Points';
-      } else {
-        label = _labelFor(kind);
-      }
-    }
-    return PointsActivity(label: label, amount: amount, at: _date(m, ['created_at', 'at', 'date']) ?? DateTime.now());
+    final delta = _int(m['delta']);
+    if (delta == null) return null;
+    final kind = _str(m['kind']) ?? (delta > 0 ? 'purchase' : 'spend');
+    return PointsActivity(
+      label: _str(m['reason']) ?? (delta > 0 ? 'Points added' : 'Points spent'),
+      delta: delta,
+      kind: kind,
+      at: _date(m['created_at']) ?? DateTime.now(),
+      balanceAfter: _int(m['balance_after']),
+    );
+  }
+
+  /// The extra this spend line bought, from its ready-made reason.
+  String? get spentOnKind {
+    if (kind != 'spend') return null;
+    final r = label.toLowerCase();
+    if (r.contains('boost')) return 'profile_boost';
+    if (r.contains('views') || r.contains('viewer') || r.contains('likes')) return 'viewer_insight';
+    if (r.contains('warm-intro') || r.contains('warm intro')) return 'intro_priority';
+    if (r.contains('spotlight')) return 'spotlight_reveal';
+    if (r.contains('pray & connect') || r.contains('pray and connect')) return 'extra_connect';
+    return null;
+  }
+}
+
+/// One row of `purchases` (§9.1).
+class PointsPayment {
+  const PointsPayment({
+    required this.reference,
+    required this.credits,
+    required this.currency,
+    required this.amountMinor,
+    required this.status,
+    required this.at,
+  });
+  final String reference;
+  final int credits;
+  final String currency;
+  final int amountMinor;
+  final String status;
+  final DateTime at;
+
+  bool get paid => status == 'paid';
+  bool get failed => status == 'failed';
+
+  static PointsPayment? fromMap(Map<String, dynamic> m) {
+    final credits = _int(m['credits']);
+    if (credits == null) return null;
+    return PointsPayment(
+      reference: _str(m['reference']) ?? '',
+      credits: credits,
+      currency: _str(m['currency']) ?? 'NGN',
+      amountMinor: _int(m['amount_minor']) ?? ((_int(m['amount']) ?? 0) * 100),
+      status: (_str(m['status']) ?? 'pending').toLowerCase(),
+      at: _date(m['granted_at']) ?? _date(m['created_at']) ?? DateTime.now(),
+    );
   }
 }
 
 class PointsWallet {
   const PointsWallet({
     required this.total,
-    this.fromPlan,
-    this.bought,
+    this.allowanceBalance,
+    this.purchasedBalance,
+    this.monthlyAllowance,
     this.planName,
     this.unlocks = PointsUnlock.defaults,
     this.active = const [],
     this.ended = const [],
     this.bundles = PointsBundle.defaults,
     this.activity = const [],
+    this.lifetimePurchased,
+    this.lifetimeSpent,
+    this.payments = const [],
   });
 
   final int total;
-  final int? fromPlan;
-  final int? bought;
+
+  /// This month's plan Points still unused — spent first, don't carry over.
+  final int? allowanceBalance;
+
+  /// Bought, earned and refunded Points — never expire.
+  final int? purchasedBalance;
+
+  /// Seeker 0, Silver 50, Gold 150, Platinum 400.
+  final int? monthlyAllowance;
   final String? planName;
   final List<PointsUnlock> unlocks;
   final List<PointsBenefit> active;
   final List<PointsBenefit> ended;
   final List<PointsBundle> bundles;
   final List<PointsActivity> activity;
+  final int? lifetimePurchased;
+  final int? lifetimeSpent;
+  final List<PointsPayment> payments;
 
-  /// "50 from Silver · 270 bought"
+  /// "45 from Silver · 40 bought"
   String? get breakdown {
     final parts = <String>[
-      if (fromPlan != null && fromPlan! > 0) '$fromPlan from ${planName ?? 'your plan'}',
-      if (bought != null && bought! > 0) '$bought bought',
+      if ((allowanceBalance ?? 0) > 0) '$allowanceBalance from ${planName ?? 'your plan'}',
+      if ((purchasedBalance ?? 0) > 0) '$purchasedBalance bought',
     ];
     return parts.isEmpty ? null : parts.join(' · ');
   }
 
-  PointsUnlock? unlockFor(String kindPart) {
+  /// "{left} of {monthly} plan Points left this month" (§8).
+  String? get allowanceLine {
+    final monthly = monthlyAllowance;
+    if (monthly == null || monthly <= 0) return null;
+    return '${allowanceBalance ?? 0} of $monthly plan Points left this month';
+  }
+
+  PointsUnlock? unlock(String kind) {
     for (final u in unlocks) {
-      if (u.kind.contains(kindPart)) return u;
+      if (u.kind == kind) return u;
+    }
+    for (final u in PointsUnlock.defaults) {
+      if (u.kind == kind) return u;
     }
     return null;
   }
 
-  static PointsWallet fromSection(Map<String, dynamic> map, {String? planName}) {
-    final wallet = map['wallet'] is Map ? Map<String, dynamic>.from(map['wallet'] as Map) : <String, dynamic>{};
-    final allowance = map['monthly_allowance'];
-    final total = _first(wallet, ['total', 'balance', 'points']) ?? _first(map, ['balance', 'total', 'points_balance']) ?? 0;
-    final fromPlan = _first(wallet, ['monthly', 'monthly_balance', 'allowance', 'membership', 'membership_balance', 'subscription']) ??
-        (allowance is Map ? _first(allowance, ['remaining', 'balance']) : null);
-    final bought = _first(wallet, ['purchased', 'bought', 'purchased_balance', 'topup', 'paid']);
-    final tier = _str(wallet, ['tier', 'plan']) ?? (allowance is Map ? _str(allowance, ['tier', 'plan']) : null);
+  int costOf(String kind) => unlock(kind)?.cost ?? 0;
 
-    final unlocks = _list(map['unlocks']).map(PointsUnlock.fromMap).whereType<PointsUnlock>().toList();
+  /// Hide the buy button for an extra already running (except extra_connect).
+  bool isRunning(String kind) => kind != 'extra_connect' && active.any((b) => b.kind == kind && b.isActive);
+
+  static PointsWallet fromSection(Map<String, dynamic> map, {String? planName}) {
+    final wallet = _map(map['wallet']);
+    final usage = _map(map['usage']);
+    final unlocksRaw = _list(map['unlocks']).map(PointsUnlock.fromMap).whereType<PointsUnlock>().toList();
+    final unlocks = unlocksRaw.isEmpty ? PointsUnlock.defaults : unlocksRaw;
+    int? costFor(String kind) {
+      for (final u in unlocks) {
+        if (u.kind == kind) return u.cost;
+      }
+      return null;
+    }
+
+    final active = _list(map['active_benefits'])
+        .map((m) => PointsBenefit.fromMap(m, cost: costFor(_str(m['kind']) ?? '')))
+        .where((b) => b.isActive)
+        .toList()
+      ..sort((a, b) => (a.endsAt ?? DateTime(9999)).compareTo(b.endsAt ?? DateTime(9999)));
+
     final bundles = _list(map['bundles']).map(PointsBundle.fromMap).whereType<PointsBundle>().toList();
-    final benefits = [
-      ..._list(map['active_benefits']).map(PointsBenefit.fromMap),
-    ];
-    final ended = [
-      ..._list(map['recently_ended'] ?? map['ended_benefits'] ?? map['past_benefits']).map(PointsBenefit.fromMap),
-      ...benefits.where((b) => !b.isActive),
-    ];
     final activity = _list(map['activity']).map(PointsActivity.fromMap).whereType<PointsActivity>().toList()
       ..sort((a, b) => b.at.compareTo(a.at));
 
+    // "Recently ended": spends in the activity whose time has run out.
+    final now = DateTime.now();
+    final ended = <PointsBenefit>[];
+    for (final a in activity) {
+      final kind = a.spentOnKind;
+      final length = kind == null ? null : benefitLength(kind);
+      if (kind == null || length == null) continue;
+      final end = a.at.add(length);
+      if (end.isBefore(now) && now.difference(end).inDays <= 60) {
+        ended.add(PointsBenefit(kind: kind, cost: -a.delta, endsAt: end));
+      }
+      if (ended.length >= 6) break;
+    }
+
+    final payments = _list(map['purchases']).map(PointsPayment.fromMap).whereType<PointsPayment>().toList();
+
     return PointsWallet(
-      total: total,
-      fromPlan: fromPlan,
-      bought: bought,
-      planName: _planName(tier) ?? planName,
-      unlocks: unlocks.isEmpty ? PointsUnlock.defaults : unlocks,
-      active: benefits.where((b) => b.isActive).toList(),
+      total: _int(wallet['total']) ?? 0,
+      allowanceBalance: _int(wallet['allowance_balance']),
+      purchasedBalance: _int(wallet['purchased_balance']),
+      monthlyAllowance: _int(map['monthly_allowance']),
+      planName: planName,
+      unlocks: unlocks,
+      active: active,
       ended: ended,
       bundles: bundles.isEmpty ? PointsBundle.defaults : bundles,
       activity: activity,
+      lifetimePurchased: _int(usage['lifetime_purchased']),
+      lifetimeSpent: _int(usage['lifetime_spent']),
+      payments: payments,
     );
-  }
-
-  static String? _planName(String? tier) {
-    if (tier == null || tier.isEmpty) return null;
-    final t = tier.toLowerCase();
-    if (t == 'free' || t == 'seeker') return 'Seeker';
-    return t[0].toUpperCase() + t.substring(1);
   }
 }
 
-/// What screen 61 shows after a Paystack purchase.
+/// `payment` from `GET /checkout-status?reference=` (§4.3).
+class PaymentCheck {
+  const PaymentCheck({required this.status, this.credits, this.currency, this.amountMinor, this.walletTotal, this.reference});
+
+  /// paid / pending / failed / missing.
+  final String status;
+  final int? credits;
+  final String? currency;
+  final int? amountMinor;
+  final int? walletTotal;
+  final String? reference;
+
+  bool get paid => status == 'paid';
+  bool get failed => status == 'failed';
+  bool get settled => status != 'pending';
+
+  static PaymentCheck fromStatus(Map<String, dynamic> map) {
+    final p = map['payment'];
+    final wallet = _map(map['wallet']);
+    if (p is! Map) return PaymentCheck(status: 'missing', walletTotal: _int(wallet['total']));
+    final payment = Map<String, dynamic>.from(p);
+    final raw = (_str(payment['status']) ?? 'pending').toLowerCase();
+    final status = payment['paid'] == true || raw == 'paid' || raw == 'active' ? 'paid' : (raw == 'failed' ? 'failed' : 'pending');
+    return PaymentCheck(
+      status: status,
+      credits: _int(payment['credits']),
+      currency: _str(payment['currency']),
+      amountMinor: _int(payment['amount_minor']),
+      walletTotal: _int(wallet['total']),
+      reference: _str(payment['reference']),
+    );
+  }
+}
+
+/// What screen 61 shows after a paid purchase.
 class PointsPurchase {
-  const PointsPurchase({required this.points, this.paid, this.currency = 'NGN', this.receipt, this.newBalance, this.email});
+  const PointsPurchase({required this.points, this.paidMinor, this.currency = 'NGN', this.receipt, this.newBalance, this.email});
   final int points;
-  final int? paid;
+  final int? paidMinor;
   final String currency;
   final String? receipt;
   final int? newBalance;
   final String? email;
 }
 
-/// ₦6,000
-String formatNaira(int amount, {String currency = 'NGN'}) {
-  final digits = amount.abs().toString();
+String _group(int n) {
+  final digits = n.abs().toString();
   final buf = StringBuffer();
   for (var i = 0; i < digits.length; i++) {
     if (i > 0 && (digits.length - i) % 3 == 0) buf.write(',');
     buf.write(digits[i]);
   }
-  final symbol = currency.toUpperCase() == 'NGN' ? '₦' : '${currency.toUpperCase()} ';
-  return '${amount < 0 ? '-' : ''}$symbol$buf';
+  return '${n < 0 ? '−' : ''}$buf';
 }
 
-/// 1,000
-String formatCount(int n) => formatNaira(n, currency: '').replaceFirst(' ', '');
+/// 1,000 (with a real minus sign for negatives).
+String formatCount(int n) => _group(n);
+
+/// Amounts arrive in the smallest unit (kobo, cents): ₦2,500 / $3.50.
+String formatMoney(int minor, String currency) {
+  if (currency.toUpperCase() == 'USD') {
+    final dollars = minor ~/ 100;
+    final cents = (minor % 100).toString().padLeft(2, '0');
+    return '\$${_group(dollars)}.$cents';
+  }
+  final whole = minor ~/ 100;
+  final symbol = currency.toUpperCase() == 'NGN' ? '₦' : '${currency.toUpperCase()} ';
+  return '$symbol${_group(whole)}';
+}
 
 const _months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
+/// Dates in West Africa Time (UTC+1, no daylight saving), as v3.9 asks.
+DateTime toWat(DateTime d) => d.toUtc().add(const Duration(hours: 1));
+
 /// "20 Sep 2026", or "Yesterday" / "Today" when [relative].
 String formatDay(DateTime d, {bool relative = false}) {
-  final local = d.toLocal();
+  final w = toWat(d);
   if (relative) {
-    final now = DateTime.now();
-    final days = DateTime(now.year, now.month, now.day).difference(DateTime(local.year, local.month, local.day)).inDays;
+    final now = toWat(DateTime.now());
+    final days = DateTime(now.year, now.month, now.day).difference(DateTime(w.year, w.month, w.day)).inDays;
     if (days == 0) return 'Today';
     if (days == 1) return 'Yesterday';
   }
-  return '${local.day} ${_months[local.month - 1]} ${local.year}';
+  return '${w.day} ${_months[w.month - 1]} ${w.year}';
+}
+
+/// "Active until 11 Dec, 10:20" (WAT).
+String formatUntil(DateTime d) {
+  final w = toWat(d);
+  final hh = w.hour.toString().padLeft(2, '0');
+  final mm = w.minute.toString().padLeft(2, '0');
+  return 'Active until ${w.day} ${_months[w.month - 1]}, $hh:$mm';
 }

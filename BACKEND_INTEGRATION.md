@@ -369,6 +369,39 @@ pull-to-refresh via `RefreshIndicator`; added on top of that:
   doing — the manual refresh button and pull-to-refresh gesture still
   report errors directly since those are user-initiated.
 
+## 0n. December 2026 — v3.9 Covenant Points wired to the real API
+
+- `lib/models/points.dart` now reads the exact v3.9 shapes: `wallet
+  {purchased_balance, allowance_balance, total}`, `monthly_allowance`,
+  `active_benefits {kind, target_id, expires_at}`, `unlocks`, `bundles
+  {id, credits, ngn, usd, tagline, best}` (minor units), `activity
+  {delta, kind, reason, balance_after}`, `usage`, `purchases`.
+- Bundle ids are `starter/regular/plus/max`; the old `"240"` guess is gone
+  (the Membership screen's points picker now opens Buy Points).
+- Buying (§4): `POST /checkout` with `return_url` → Paystack in an in-app
+  browser → `GET /checkout-status?reference=`. Checked every 4 s while the
+  page is open (closed automatically once paid), then every 3 s for a
+  minute after the member returns or taps "I've finished paying". Failed
+  and still-confirming wording from the guide. Naira / US dollars switch.
+- Top-up sheet (§5, `lib/widgets/top_up_sheet.dart`): "You need N more
+  Points", too-small bundles marked, smallest covering bundle
+  pre-selected. Used by the number exchange strip ("Top up to request"),
+  warm-intro priority and every unlock. After payment the member is asked
+  again — nothing is spent automatically. A server "not enough credits"
+  answer reopens the sheet.
+- Spending (§6): `POST /settings/points { kind }` for boosts, extra
+  Pray & Connect, viewer insight and warm-intro priority (switch on
+  `error`: `not_enough_points` / `rejected`); `unlock_chat_thread` for
+  chat extras (pick a conversation); phone number → Chats; Spotlight
+  reveal → Matches (needs a target). Extras already running are marked
+  Active and not sold again (except extra Pray & Connect).
+- Activity (§8–§9.1): `?limit=100`, kind icons, "Bought so far / Spent so
+  far", "{left} of {monthly} plan Points left this month", and a Payments
+  filter listing paid/failed Points payments (pending hidden).
+- Recently ended benefits are worked out from spend lines in `activity`
+  (the API has no list for them).
+- Home's Covenant Points tile opens the wallet.
+
 ## 0m. December 2026 — Share your story, Ask a question, Covenant Points (41–44, 56–61)
 
 - **41–42 Share your story** (`/community/love-stories/share`): title,
