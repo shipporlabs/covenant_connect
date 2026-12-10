@@ -108,7 +108,7 @@ class _WarmIntroScreenState extends State<WarmIntroScreen> {
 
   Future<void> _jumpQueue() async {
     if (_points < _priorityCost) {
-      context.push('/profile/membership');
+      context.push('/profile/points/buy');
       return;
     }
     final ok = await showDialog<bool>(

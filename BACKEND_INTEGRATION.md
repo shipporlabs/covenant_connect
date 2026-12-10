@@ -369,6 +369,34 @@ pull-to-refresh via `RefreshIndicator`; added on top of that:
   doing — the manual refresh button and pull-to-refresh gesture still
   report errors directly since those are user-initiated.
 
+## 0m. December 2026 — Share your story, Ask a question, Covenant Points (41–44, 56–61)
+
+- **41–42 Share your story** (`/community/love-stories/share`): title,
+  couple, story (20+), optional photo (≤ 8 MB, shrunk on the phone) or
+  video (≤ 60 MB) with caption → v3.3 §4 `POST /stories` `upload_url`,
+  PUT, then `submit`. Then "Story received".
+- **43–44 Ask a question** (`/community/ask-and-learn/ask`): category,
+  question (10+), Ask anonymously → v3.3 §5 `POST /ask { action: ask }`.
+  "Courtship" is sent as `Dating & courtship` (the guide's example); the
+  other chips are sent as shown. **Backend to confirm:** `anonymous: true`
+  is sent only when the switch is on. If the server answers 400 about
+  it, the app does not re-send with the member's name. If it silently
+  ignores the field, the name would show — please confirm it's honoured.
+- **56–61 Covenant Points** (`/profile/points`, `buy`, `unlocks`,
+  `benefits`, `activity`, `added`): read from `GET /settings/points`;
+  field names inside `wallet`, `active_benefits`, `unlocks`, `bundles`
+  and `activity` are read tolerantly (see `lib/models/points.dart`).
+  Without that section the balance comes from `my_credit_wallet` and
+  benefits from `my_boosts`. Unlocks and bundles fall back to the
+  design's lists (80/₦2,200, 240/₦6,000, 500/₦11,500, 1,000/₦21,000).
+  Spending: warm-intro priority → `buy_boost('intro_priority')`; extra
+  Pray & Connect, profile boost, viewer insight → `POST /settings/points
+  { kind }`; phone number and Spotlight reveal send the member to Chats /
+  Matches where those happen. Buying: `POST /checkout { kind: points,
+  bundle }` → Paystack → poll `checkout-status` (3 s × 20) for a new
+  settled Points row → screen 61. "Top up" in warm intro and number
+  exchange now opens Buy Points.
+
 ## 0l. December 2026 — v3.8 chat: starters, emoji, photos, voice notes, plan limits
 
 - **Starters (22–23):** `GET /suggestions` once when the chat opens; shown

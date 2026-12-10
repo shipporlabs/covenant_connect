@@ -115,7 +115,7 @@ class NumberExchangeStripState extends State<NumberExchangeStrip> {
 
   Future<void> _request() async {
     if ((_points ?? 0) < _cost) {
-      context.push('/profile/membership');
+      context.push('/profile/points/buy');
       return;
     }
     await _act(() async {

@@ -1,6 +1,8 @@
+import 'dart:typed_data';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../models/love_story.dart';
 import '../services/public_api_client.dart';
+import '../services/signed_upload.dart';
 import 'profile_repository.dart';
 
 /// Love Stories (v2 guide §13 "Community" section, `love_stories`
@@ -52,6 +54,38 @@ class LoveStoriesRepository {
       'title': coupleNames,
       'body': story,
       'status': 'pending',
+    });
+  }
+
+  /// Screen 41 — v3.3 §4 submit: optional media first (`upload_url` →
+  /// PUT), then `{ action: submit, title, body (20+), couple, media_* }`.
+  /// Reviewed before it appears.
+  Future<void> submitStoryV3({
+    required String title,
+    required String couple,
+    required String body,
+    Uint8List? mediaBytes,
+    String? mediaExt,
+    String? mediaKind,
+    String? mediaCaption,
+    void Function(double progress)? onProgress,
+  }) async {
+    String? mediaPath;
+    if (mediaBytes != null && mediaExt != null) {
+      final r = await _api.post('/api/public/mobile/stories', {'action': 'upload_url', 'ext': mediaExt});
+      final url = (r['upload_url'] ?? '').toString();
+      mediaPath = (r['path'] ?? '').toString();
+      if (url.isEmpty || mediaPath.isEmpty) throw StateError("Couldn't get an upload link. Please try again.");
+      await putToSignedUrl(url, mediaBytes, contentTypeForExt(mediaExt), onProgress: onProgress);
+    }
+    await _api.post('/api/public/mobile/stories', {
+      'action': 'submit',
+      'title': title,
+      'body': body,
+      'couple': couple,
+      if (mediaPath != null) 'media_path': mediaPath,
+      if (mediaPath != null) 'media_kind': mediaKind ?? 'photo',
+      if (mediaPath != null && (mediaCaption ?? '').isNotEmpty) 'media_caption': mediaCaption,
     });
   }
 

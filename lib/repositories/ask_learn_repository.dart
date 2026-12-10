@@ -1,5 +1,6 @@
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../models/community_question.dart';
+import '../services/public_api_client.dart';
 import 'profile_repository.dart';
 
 /// Backs AskLearnScreen against the real `community_questions` table
@@ -9,9 +10,31 @@ import 'profile_repository.dart';
 /// this repository only surfaces what the access rule already lets
 /// through by default for non-staff reads.
 class AskLearnRepository {
-  AskLearnRepository({ProfileRepository? profileRepository}) : _profileRepository = profileRepository ?? ProfileRepository();
+  AskLearnRepository({ProfileRepository? profileRepository, PublicApiClient? apiClient})
+      : _profileRepository = profileRepository ?? ProfileRepository(),
+        _api = apiClient ?? PublicApiClient();
 
   final ProfileRepository _profileRepository;
+  final PublicApiClient _api;
+
+  /// Screen 43 — v3.3 §5 `POST /ask { action: ask, category, question }`
+  /// plus `anonymous`. The anonymous flag isn't in the guide yet: if the
+  /// server refuses it, the question is NOT re-sent with the member's
+  /// name — [AnonymousNotSupportedException] lets them decide.
+  Future<void> ask({required String category, required String question, required bool anonymous}) async {
+    try {
+      await _api.post('/api/public/mobile/ask', {
+        'action': 'ask',
+        'category': category,
+        'question': question,
+        if (anonymous) 'anonymous': true,
+      });
+    } on PublicApiException catch (e) {
+      final m = (e.message ?? e.body).toLowerCase();
+      if (anonymous && e.statusCode == 400 && m.contains('anonymous')) throw AnonymousNotSupportedException();
+      rethrow;
+    }
+  }
 
   SupabaseClient get _client => Supabase.instance.client;
 
@@ -45,4 +68,9 @@ class AskLearnRepository {
       // exist and they need to be sent explicitly instead.
     });
   }
+}
+
+class AnonymousNotSupportedException implements Exception {
+  @override
+  String toString() => "Anonymous questions aren't available yet. Turn off Ask anonymously to send it with your name.";
 }

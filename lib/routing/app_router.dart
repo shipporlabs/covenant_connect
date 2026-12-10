@@ -31,6 +31,10 @@ import '../models/love_story.dart';
 import '../repositories/messaging_repository.dart';
 import '../screens/community/love_story_detail_screen.dart';
 import '../screens/community/ask_learn_screen.dart';
+import '../screens/community/ask_question_screen.dart';
+import '../screens/community/share_story_screen.dart';
+import '../screens/points/points_screens.dart';
+import '../models/points.dart';
 import '../screens/community/daily_wisdom_screen.dart';
 import '../screens/sound/sound_detail_screen.dart';
 import '../screens/sound/now_playing_screen.dart';
@@ -210,6 +214,14 @@ final GoRouter appRouter = GoRouter(
                   path: 'love-stories',
                   builder: (context, state) => const LoveStoriesScreen(),
                   routes: [
+                    // Screens 41–42 (before ':id' so "share" isn't read as an id).
+                    GoRoute(
+                      path: 'share',
+                      builder: (context, state) => const ShareStoryScreen(),
+                      routes: [
+                        GoRoute(path: 'received', builder: (context, state) => const StoryReceivedScreen()),
+                      ],
+                    ),
                     GoRoute(
                       path: ':id',
                       parentNavigatorKey: rootNavigatorKey,
@@ -250,7 +262,23 @@ final GoRouter appRouter = GoRouter(
                     ),
                   ],
                 ),
-                GoRoute(path: 'ask-and-learn', builder: (context, state) => const AskLearnScreen()),
+                GoRoute(
+                  path: 'ask-and-learn',
+                  builder: (context, state) => const AskLearnScreen(),
+                  routes: [
+                    // Screens 43–44.
+                    GoRoute(
+                      path: 'ask',
+                      builder: (context, state) => AskQuestionScreen(initialCategory: state.extra is String ? state.extra as String : null),
+                      routes: [
+                        GoRoute(
+                          path: 'sent',
+                          builder: (context, state) => QuestionSentScreen(anonymous: state.extra != false),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
                 GoRoute(path: 'daily-wisdom', builder: (context, state) => const DailyWisdomScreen()),
                 GoRoute(
                   path: 'sparks',
@@ -284,6 +312,23 @@ final GoRouter appRouter = GoRouter(
               builder: (context, state) => const ProfileHomeScreen(),
               routes: [
                 GoRoute(path: 'membership', builder: (context, state) => const MembershipScreen()),
+                // Covenant Points, screens 56–61.
+                GoRoute(
+                  path: 'points',
+                  builder: (context, state) => const PointsWalletScreen(),
+                  routes: [
+                    GoRoute(path: 'buy', builder: (context, state) => const BuyPointsScreen()),
+                    GoRoute(path: 'unlocks', builder: (context, state) => const PointsUnlocksScreen()),
+                    GoRoute(path: 'benefits', builder: (context, state) => const ActiveBenefitsScreen()),
+                    GoRoute(path: 'activity', builder: (context, state) => const PointsActivityScreen()),
+                    GoRoute(
+                      path: 'added',
+                      builder: (context, state) => state.extra is PointsPurchase
+                          ? PointsAddedScreen(purchase: state.extra as PointsPurchase)
+                          : const PointsWalletScreen(),
+                    ),
+                  ],
+                ),
               ],
             ),
           ],

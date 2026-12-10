@@ -61,44 +61,10 @@ class _AskLearnScreenState extends State<AskLearnScreen> {
     return _items.where((i) => i.question.toLowerCase().contains(q)).toList();
   }
 
+  /// Screen 43.
   Future<void> _openAskDialog() async {
-    final controller = TextEditingController();
-    final submitted = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        backgroundColor: AppColors.ink,
-        title: Text('Ask a question', style: AppTextStyles.bodyBold()),
-        content: TextField(
-          controller: controller,
-          maxLines: 4,
-          style: AppTextStyles.body(),
-          decoration: InputDecoration(
-            hintText: 'What would you like to ask the community?',
-            hintStyle: AppTextStyles.secondary(),
-            enabledBorder: OutlineInputBorder(borderSide: BorderSide(color: AppColors.cardBorderDark)),
-          ),
-        ),
-        actions: [
-          TextButton(onPressed: () => context.pop(false), child: Text('Cancel', style: AppTextStyles.secondary())),
-          TextButton(
-            onPressed: () => context.pop(true),
-            child: Text('Post', style: AppTextStyles.bodyBold(color: AppColors.lime)),
-          ),
-        ],
-      ),
-    );
-    if (submitted != true || controller.text.trim().isEmpty) return;
-    try {
-      await _repository.askQuestion(question: controller.text.trim(), category: _category == 'All' ? null : _category);
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Question sent — it will appear here once answered.')),
-        );
-      }
-      _load();
-    } catch (error) {
-      if (mounted) BackendError.showSnackBar(context, error);
-    }
+    await context.push('/community/ask-and-learn/ask', extra: _category == 'All' ? null : _category);
+    if (mounted) _load();
   }
 
   @override

@@ -118,6 +118,13 @@ class _ProfileHomeScreenState extends State<ProfileHomeScreen> {
               ),
               const SizedBox(height: AppDimens.space3),
               _MenuTile(
+                icon: Icons.stars_outlined,
+                title: 'Covenant Points',
+                subtitle: 'Your balance, unlocks and activity',
+                onTap: () => context.push('/profile/points'),
+              ),
+              const SizedBox(height: AppDimens.space3),
+              _MenuTile(
                 icon: Icons.settings_outlined,
                 title: 'Settings',
                 subtitle: 'Account, notifications, privacy',
