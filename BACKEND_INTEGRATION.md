@@ -369,6 +369,31 @@ pull-to-refresh via `RefreshIndicator`; added on top of that:
   doing — the manual refresh button and pull-to-refresh gesture still
   report errors directly since those are user-initiated.
 
+## 0l. December 2026 — v3.8 chat: starters, emoji, photos, voice notes, plan limits
+
+- **Starters (22–23):** `GET /suggestions` once when the chat opens; shown
+  while the chat has fewer than 3 messages, personal → icebreakers →
+  daily prompt. A tap fills the box; nothing sends until Send.
+- **Thread (24):** photos open full screen, voice notes play in place
+  (`audioplayers`), long-press reacts. Placeholder bodies (📷 Photo,
+  🎤/🎙 Voice note) are hidden next to their attachment. Links last an
+  hour: the chat re-reads `GET /messages` before using one older than
+  50 minutes, and when an image or voice note fails to load. A live
+  message with a placeholder body triggers a re-read to get its link.
+- **Emoji (25):** the app's own 24-emoji picker inserts at the cursor.
+- **Photo (26):** gallery → shrunk to 1600 px / quality 80 on the phone
+  (HEIC and oversized files re-encoded to JPG) → `POST /chat-upload` →
+  PUT with the real content type → `POST /messages` with the caption.
+- **Voice (27):** `record` package, AAC `.m4a` mono 64 kbps, stops and
+  sends at `max_voice_seconds` (60); `duration_seconds` is sent.
+- **Limits (28):** all wording and numbers come from `chat_media`. When
+  `can_send` is false the photo and mic buttons dim and the limit panel
+  shows; text and emoji still send. "See plans with more" opens
+  `/profile/membership`, hidden on Platinum.
+- `PublicApiException` now keeps the body's `error`, `code` and the whole
+  JSON (`message` is preferred over `error` for the text shown).
+- Android: `RECORD_AUDIO` permission; minSdk raised to 23 for `record`.
+
 ## 0k. December 2026 — v3.7 Matches ↔ Browse all, warm intro, number exchange
 
 - **Home** shows two of today's matches; "See all" opens the Matches tab
