@@ -26,13 +26,17 @@ class _SecurePaymentScreenState extends State<SecurePaymentScreen> {
 
   static const _webSchemes = {'http', 'https', 'about', 'data', 'javascript', 'blob'};
 
+  /// Any page on our own website counts as "finished": Paystack only
+  /// sends the member there at the end, and the website must never show
+  /// inside the app (even if the server's return address differs from
+  /// the one we were given).
   bool _isReturn(String url) {
     if (url.startsWith(widget.returnUrl)) return true;
-    // Paystack adds ?trxref=…&reference=… — compare without the query too.
-    final ret = Uri.tryParse(widget.returnUrl);
     final u = Uri.tryParse(url);
-    if (ret == null || u == null) return false;
-    return u.host == ret.host && u.path == ret.path && ret.host.isNotEmpty;
+    if (u == null || u.host.isEmpty) return false;
+    final ret = Uri.tryParse(widget.returnUrl);
+    if (ret != null && ret.host.isNotEmpty && u.host == ret.host) return true;
+    return u.host == 'covenantconnect.app' || u.host.endsWith('.covenantconnect.app');
   }
 
   void _finish(bool reachedReturn) {

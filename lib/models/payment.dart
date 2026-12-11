@@ -43,18 +43,40 @@ class CheckoutStart {
   Map<String, dynamic>? get order => raw['order'] is Map ? Map<String, dynamic>.from(raw['order'] as Map) : null;
 
   factory CheckoutStart.fromMap(Map<String, dynamic> map, {String fallbackReturnUrl = 'https://covenantconnect.app/dashboard'}) {
-    final payment = map['payment'] is Map ? Map<String, dynamic>.from(map['payment'] as Map) : const <String, dynamic>{};
+    final hasPaymentBlock = map['payment'] is Map;
+    final payment = hasPaymentBlock ? Map<String, dynamic>.from(map['payment'] as Map) : const <String, dynamic>{};
     final url = _str(map['url']);
     if (url == null) throw StateError("Couldn't start the payment. Please try again.");
+    // A Paystack checkout link is https://checkout.paystack.com/<access_code>,
+    // so the code can be read from it when the server didn't send one
+    // (servers from before v4.1 send only `url`).
+    final accessCode = _str(map['access_code']) ?? accessCodeFromUrl(url);
+    // Use the card sheet unless the server explicitly says not to.
+    final nativeSheet = hasPaymentBlock ? payment['native_sheet'] != false : accessCode != null;
+    var reference = _str(map['reference']) ?? '';
+    if (reference.isEmpty) {
+      final q = Uri.tryParse(url)?.queryParameters;
+      reference = q?['reference'] ?? q?['trxref'] ?? '';
+    }
     return CheckoutStart(
       url: url,
-      reference: _str(map['reference']) ?? '',
+      reference: reference,
       returnUrl: _str(map['return_url']) ?? fallbackReturnUrl,
-      accessCode: _str(map['access_code']),
-      nativeSheet: payment['native_sheet'] == true,
+      accessCode: accessCode,
+      nativeSheet: nativeSheet && accessCode != null,
       raw: map,
     );
   }
+}
+
+/// The access code inside a `checkout.paystack.com/<code>` link.
+String? accessCodeFromUrl(String url) {
+  final u = Uri.tryParse(url);
+  if (u == null || !u.host.endsWith('checkout.paystack.com')) return null;
+  final segments = u.pathSegments.where((s) => s.isNotEmpty).toList();
+  if (segments.length != 1) return null;
+  final code = segments.first;
+  return RegExp(r'^[A-Za-z0-9_-]{6,}$').hasMatch(code) ? code : null;
 }
 
 /// `payment` from `GET /checkout-status?reference=` (v3.9 §4.3,
