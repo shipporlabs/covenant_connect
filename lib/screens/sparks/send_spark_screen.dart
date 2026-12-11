@@ -41,9 +41,8 @@ class _SendSparkScreenState extends State<SendSparkScreen> {
   String? _formError;
 
   bool _starting = false;
-  PayPhase? _phase;
 
-  bool get _busy => _starting || _phase != null;
+  bool get _busy => _starting;
 
   @override
   void initState() {
@@ -146,9 +145,13 @@ class _SendSparkScreenState extends State<SendSparkScreen> {
         context,
         start: start,
         kind: 'spark',
-        onPhase: (ph) {
-          if (mounted) setState(() => _phase = ph);
-        },
+        summary: PaySummary(
+          title: p.title,
+          subtitle: _recipientId == null
+              ? 'Just for me'
+              : '→ ${_recipients.where((r) => r.id == _recipientId).map((r) => r.name).firstOrNullName ?? 'a connection'}',
+          amountLabel: p.prices[_currency] == null ? null : formatSparkMoney(p.prices[_currency]!, _currency),
+        ),
       );
       if (!mounted) return;
       if (check.paid) {
@@ -192,10 +195,7 @@ class _SendSparkScreenState extends State<SendSparkScreen> {
       if (mounted) BackendError.showSnackBar(context, error);
     } finally {
       if (mounted) {
-        setState(() {
-          _starting = false;
-          _phase = null;
-        });
+        setState(() => _starting = false);
       }
     }
   }
@@ -322,9 +322,7 @@ class _SendSparkScreenState extends State<SendSparkScreen> {
         ],
         const SizedBox(height: AppDimens.space6),
         BigPrimaryButton(
-          label: _phase == PayPhase.confirming
-              ? 'Confirming your payment…'
-              : price == null
+          label: price == null
                   ? 'Not available in this currency'
                   : 'Pay ${formatSparkMoney(price, _currency)}',
           busy: _busy,
@@ -341,4 +339,8 @@ class _SendSparkScreenState extends State<SendSparkScreen> {
       ],
     );
   }
+}
+
+extension on Iterable<String> {
+  String? get firstOrNullName => isEmpty ? null : first;
 }

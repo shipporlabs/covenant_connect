@@ -23,6 +23,7 @@ class _SecurePaymentScreenState extends State<SecurePaymentScreen> {
   late final WebViewController _controller;
   int _progress = 0;
   bool _done = false;
+  String _host = 'checkout.paystack.com';
 
   static const _webSchemes = {'http', 'https', 'about', 'data', 'javascript', 'blob'};
 
@@ -55,6 +56,10 @@ class _SecurePaymentScreenState extends State<SecurePaymentScreen> {
         NavigationDelegate(
           onProgress: (p) {
             if (mounted) setState(() => _progress = p);
+          },
+          onPageStarted: (url) {
+            final host = Uri.tryParse(url)?.host;
+            if (mounted && host != null && host.isNotEmpty) setState(() => _host = host);
           },
           onNavigationRequest: (request) {
             final url = request.url;
@@ -93,38 +98,62 @@ class _SecurePaymentScreenState extends State<SecurePaymentScreen> {
       },
       child: Scaffold(
         backgroundColor: AppColors.inkDeep,
-        appBar: AppBar(
-          backgroundColor: AppColors.inkDeep,
-          foregroundColor: AppColors.cream,
-          elevation: 0,
-          automaticallyImplyLeading: false,
-          title: Row(
+        body: SafeArea(
+          child: Column(
             children: [
-              const Icon(Icons.lock_outline, size: 18, color: AppColors.lime),
-              const SizedBox(width: 8),
-              Text('Secure payment', style: AppTextStyles.heading()),
+              // Screen 82: the app's own title bar, address line and footer
+              // around Paystack's page.
+              SizedBox(
+                height: 56,
+                child: Stack(
+                  alignment: Alignment.center,
+                  children: [
+                    Positioned(
+                      left: 8,
+                      child: IconButton(
+                        tooltip: 'Close',
+                        onPressed: () => _finish(false),
+                        icon: const Icon(Icons.close, color: AppColors.cream, size: 28),
+                      ),
+                    ),
+                    Text('Secure payment', style: AppTextStyles.heading()),
+                  ],
+                ),
+              ),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 10),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF111210),
+                  border: Border.symmetric(horizontal: BorderSide(color: AppColors.cream.withOpacity(0.12))),
+                ),
+                child: Row(
+                  children: [
+                    const Icon(Icons.lock_outline, size: 18, color: AppColors.muted),
+                    const SizedBox(width: 8),
+                    Text(_host, style: AppTextStyles.secondary()),
+                  ],
+                ),
+              ),
+              if (_progress < 100)
+                LinearProgressIndicator(
+                  value: _progress / 100,
+                  minHeight: 2,
+                  color: AppColors.lime,
+                  backgroundColor: Colors.transparent,
+                ),
+              Expanded(child: WebViewWidget(controller: _controller)),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(24, 12, 24, 12),
+                child: Text(
+                  "Finished or changed your mind? Close this screen and we'll check your payment.",
+                  style: AppTextStyles.secondary(),
+                  textAlign: TextAlign.center,
+                ),
+              ),
             ],
           ),
-          actions: [
-            IconButton(
-              tooltip: 'Close',
-              onPressed: () => _finish(false),
-              icon: const Icon(Icons.close, color: AppColors.cream),
-            ),
-          ],
-          bottom: _progress < 100
-              ? PreferredSize(
-                  preferredSize: const Size.fromHeight(2),
-                  child: LinearProgressIndicator(
-                    value: _progress / 100,
-                    minHeight: 2,
-                    color: AppColors.lime,
-                    backgroundColor: Colors.transparent,
-                  ),
-                )
-              : null,
         ),
-        body: WebViewWidget(controller: _controller),
       ),
     );
   }

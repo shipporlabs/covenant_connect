@@ -464,10 +464,9 @@ class BuyPointsScreen extends StatefulWidget {
 class _BuyPointsScreenState extends State<BuyPointsScreen> with _WalletLoader {
   PointsBundle? _selected;
   String _currency = 'NGN';
-  PayPhase? _phase;
   bool _starting = false;
 
-  bool get _busy => _starting || _phase != null;
+  bool get _busy => _starting;
 
   @override
   void initState() {
@@ -475,7 +474,8 @@ class _BuyPointsScreenState extends State<BuyPointsScreen> with _WalletLoader {
     PendingPaymentWatcher.check();
   }
 
-  /// v4.1 — card sheet first, Paystack's page inside the app otherwise.
+  /// v4.1 — the Pay screen (80) takes it from here: card sheet or
+  /// Paystack's page inside the app, then confirmed / pending / failed.
   Future<void> _pay(PointsBundle bundle) async {
     setState(() {
       _selected = bundle;
@@ -489,27 +489,23 @@ class _BuyPointsScreenState extends State<BuyPointsScreen> with _WalletLoader {
         context,
         start: start,
         kind: 'points',
-        onPhase: (p) {
-          if (mounted) setState(() => _phase = p);
-        },
+        summary: PaySummary(
+          title: '${bundleName(bundle.id)} bundle',
+          subtitle: '${formatCount(bundle.points)} Covenant Points',
+          amountLabel: formatMoney(bundle.minorFor(_currency) ?? 0, _currency),
+        ),
       );
       if (!mounted) return;
       if (check.paid) {
-        context.pushReplacement('/profile/points/added', extra: repository.purchaseFrom(check, bundle, _currency));
-      } else if (check.failed) {
-        _say(context, paymentFailedMessage);
-      } else if (!check.cancelled) {
-        _say(context, stillConfirmingMessage);
+        // Screen 86 already showed "150 Points added"; back to the wallet.
+        context.pop();
+      } else {
+        reload();
       }
     } catch (error) {
       if (mounted) BackendError.showSnackBar(context, error);
     } finally {
-      if (mounted) {
-        setState(() {
-          _starting = false;
-          _phase = null;
-        });
-      }
+      if (mounted) setState(() => _starting = false);
     }
   }
 
@@ -561,9 +557,7 @@ class _BuyPointsScreenState extends State<BuyPointsScreen> with _WalletLoader {
             ),
             const SizedBox(height: AppDimens.space5),
             BigPrimaryButton(
-              label: _phase == PayPhase.confirming
-                  ? 'Confirming your payment…'
-                  : 'Pay ${formatMoney(price, _currency)} for ${formatCount(selected.points)} Points',
+              label: 'Pay ${formatMoney(price, _currency)} for ${formatCount(selected.points)} Points',
               busy: _busy,
               onPressed: () => _pay(selected),
             ),

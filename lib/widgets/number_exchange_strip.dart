@@ -143,25 +143,93 @@ class NumberExchangeStripState extends State<NumberExchangeStrip> {
   }
 
   Future<void> _topUp() async {
-    final paid = await showTopUpSheet(context, cost: _cost, what: 'A number exchange');
+    final paid = await showTopUpSheet(
+      context,
+      cost: _cost,
+      what: 'A number exchange',
+      body: 'Swapping numbers with $_first costs $_cost Covenant Points. You have ${_points ?? 0}. '
+          "Top up now and you'll come straight back to this chat.",
+      footnote: 'Refunded if $_first declines.',
+    );
     if (paid == null || !mounted) {
       await reload();
       return;
     }
     setState(() => _points = paid.walletTotal ?? ((_points ?? 0) + (paid.credits ?? 0)));
-    final go = await showDialog<bool>(
+    // Screen 88 — back in the chat, asked again before anything is spent.
+    final go = await showModalBottomSheet<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: AppColors.ink,
-        title: Text('${paid.credits ?? 0} Points added', style: AppTextStyles.bodyBold()),
-        content: Text("Request $_first's number now?", style: AppTextStyles.secondary()),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Not now')),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: Text('Request numbers · $_cost Points', style: AppTextStyles.bodyBold(color: AppColors.lime)),
+      useRootNavigator: true,
+      backgroundColor: const Color(0xFF111210),
+      shape: const RoundedRectangleBorder(),
+      builder: (sheet) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(AppDimens.pageMargin, AppDimens.space3, AppDimens.pageMargin, AppDimens.space4),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Center(
+                child: Container(
+                  width: 60,
+                  height: 4,
+                  decoration: BoxDecoration(color: AppColors.cream.withOpacity(0.3), borderRadius: BorderRadius.circular(2)),
+                ),
+              ),
+              const SizedBox(height: AppDimens.space5),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(30),
+                  border: Border.all(color: AppColors.lime.withOpacity(0.5)),
+                  color: AppColors.lime.withOpacity(0.08),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(Icons.circle, size: 10, color: AppColors.lime),
+                    const SizedBox(width: 8),
+                    Text('${paid.credits ?? 0} Points added · ${_points ?? 0} now',
+                        style: AppTextStyles.bodyBold(color: AppColors.lime)),
+                  ],
+                ),
+              ),
+              const SizedBox(height: AppDimens.space3),
+              Text("Request $_first's number?", style: AppTextStyles.displayLarge()),
+              const SizedBox(height: AppDimens.space2),
+              Text(
+                'Send your number request to $_first now? It costs $_cost Points, refunded if $_first declines. '
+                'Both of you must agree before numbers are shared.',
+                style: AppTextStyles.body(color: AppColors.cream.withOpacity(0.85)).copyWith(height: 1.5),
+              ),
+              const SizedBox(height: AppDimens.space6),
+              SizedBox(
+                width: double.infinity,
+                height: 56,
+                child: ElevatedButton(
+                  onPressed: () => Navigator.of(sheet).pop(true),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: AppColors.lime,
+                    foregroundColor: AppColors.ink,
+                    shape: const RoundedRectangleBorder(),
+                    elevation: 0,
+                  ),
+                  child: Text('SEND REQUEST · $_cost POINTS', style: AppTextStyles.bodyBold(color: AppColors.ink)),
+                ),
+              ),
+              const SizedBox(height: AppDimens.space3),
+              SizedBox(
+                width: double.infinity,
+                height: 56,
+                child: OutlinedButton(
+                  onPressed: () => Navigator.of(sheet).pop(false),
+                  style: OutlinedButton.styleFrom(side: const BorderSide(color: AppColors.lime), shape: const RoundedRectangleBorder()),
+                  child: Text('NOT NOW', style: AppTextStyles.bodyBold(color: AppColors.lime)),
+                ),
+              ),
+            ],
           ),
-        ],
+        ),
       ),
     );
     if (go == true && mounted) await _send();

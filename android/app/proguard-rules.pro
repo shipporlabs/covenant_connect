@@ -11,3 +11,15 @@
 -dontwarn org.conscrypt.**
 -dontwarn org.openjsse.**
 -dontwarn org.slf4j.**
+
+# Paystack's SDK reads its network responses by reflection — keep the
+# models and annotations R8 would otherwise rename.
+-keep class co.paystack.** { *; }
+-dontwarn co.paystack.**
+-keepattributes Signature, *Annotation*, InnerClasses, EnclosingMethod
+-keep class kotlinx.serialization.** { *; }
+-keepclassmembers class * { @kotlinx.serialization.SerialName <fields>; }
+-keep class com.google.gson.** { *; }
+-keepclassmembers,allowobfuscation class * { @com.google.gson.annotations.SerializedName <fields>; }
+-keep class retrofit2.** { *; }
+-dontwarn retrofit2.**

@@ -369,6 +369,24 @@ pull-to-refresh via `RefreshIndicator`; added on top of that:
   doing — the manual refresh button and pull-to-refresh gesture still
   report errors directly since those are user-initiated.
 
+## 0p. December 2026 — payment screens 80–88 and the card-sheet crash
+
+- **Crash fix:** Paystack's card sheet is a Material bottom sheet; the
+  activity themes were plain `Theme.Black`, which crashes the app the
+  moment the sheet opens. LaunchTheme/NormalTheme now use
+  `Theme.MaterialComponents.NoActionBar` (+ `com.google.android.material`
+  dependency), and R8 keeps Paystack's/Gson/Retrofit/kotlinx models.
+- **Crash guard:** a marker is written before the sheet opens; if the app
+  restarts with it still there, the sheet is skipped for 3 days and the
+  Pay screen offers only Paystack's page in the app.
+- **Screens:** 80 Pay (summary + Pay with card / Pay another way),
+  82 Secure payment (app title bar, address line, footer), 83 Confirming,
+  84 Still confirming (Carry on / Check again), 85 Didn't go through (Try
+  card again / Pay another way, same payment), 86 Confirmed (Points: new
+  balance; membership; Spark → order). 87 top-up sheet (suggested bundle,
+  See all bundles, Pay with card / Pay another way, refund footnote) and
+  88 "Request Tolu's number?" back in the chat.
+
 ## 0o. December 2026 — v4.1 every payment inside the app; v4.0 Covenant Sparks
 
 **In-app payments (v4.1)** — `lib/services/in_app_payment.dart` runs every

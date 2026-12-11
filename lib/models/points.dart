@@ -158,6 +158,9 @@ class PointsBundle {
   }
 }
 
+/// "starter" → "Starter".
+String bundleName(String id) => id.isEmpty ? 'Points' : id[0].toUpperCase() + id.substring(1);
+
 class PointsActivity {
   const PointsActivity({required this.label, required this.delta, required this.kind, required this.at, this.balanceAfter});
   final String label;

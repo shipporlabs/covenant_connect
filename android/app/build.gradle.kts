@@ -55,3 +55,9 @@ kotlin {
 flutter {
     source = "../.."
 }
+
+dependencies {
+    // v4.1: Paystack's card sheet is a Material bottom sheet. Without a
+    // Material theme on the activity it crashes the app as it opens.
+    implementation("com.google.android.material:material:1.12.0")
+}

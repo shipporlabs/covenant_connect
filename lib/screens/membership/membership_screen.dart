@@ -57,7 +57,7 @@ class _MembershipScreenState extends State<MembershipScreen> {
     await _load();
   }
 
-  Future<void> _openCheckout(Future<CheckoutStart> Function() startCheckout) async {
+  Future<void> _openCheckout(Future<CheckoutStart> Function() startCheckout, PaySummary summary) async {
     setState(() => _upgrading = true);
     try {
       final start = await startCheckout();
@@ -66,24 +66,15 @@ class _MembershipScreenState extends State<MembershipScreen> {
         context,
         start: start,
         kind: 'membership',
-        onPhase: (p) {
-          if (mounted) setState(() => _confirming = p == PayPhase.confirming);
-        },
+        summary: summary,
       );
       if (!mounted) return;
       if (check.paid) {
-        // v4.1 §7: refresh — membership_tier is now the new plan.
+        // v4.1 §7: refresh — membership_tier is now the new plan. Screen 86
+        // has already said so.
         HomeRepository.clearCache();
+        setState(() => _confirming = true);
         await _load();
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Payment confirmed — your membership is active.')),
-          );
-        }
-      } else if (check.failed) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text(paymentFailedMessage)));
-      } else if (!check.cancelled) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text(stillConfirmingMessage)));
       }
     } catch (error) {
       if (mounted) BackendError.showSnackBar(context, error);
@@ -97,9 +88,19 @@ class _MembershipScreenState extends State<MembershipScreen> {
     }
   }
 
-  Future<void> _upgrade(String tier) => _openCheckout(() => _repository.startCheckout(tier: tier, interval: _annual ? 'annual' : 'monthly'));
+  Future<void> _upgrade(MembershipPlan plan) => _openCheckout(
+        () => _repository.startCheckout(tier: plan.name.toLowerCase(), interval: _annual ? 'annual' : 'monthly'),
+        PaySummary(
+          title: '${plan.name} membership',
+          subtitle: _annual ? 'Billed yearly' : 'Billed monthly',
+          amountLabel: plan.price.trim().isEmpty ? null : plan.price,
+        ),
+      );
 
-  Future<void> _buyGoldPass() => _openCheckout(_repository.startGoldPassCheckout);
+  Future<void> _buyGoldPass() => _openCheckout(
+        _repository.startGoldPassCheckout,
+        const PaySummary(title: '7-Day Gold Pass', subtitle: 'One week of Gold, no renewal'),
+      );
 
   /// v3.9: bundle ids are starter/regular/plus/max — the Buy Points
   /// screen reads them from the server.
@@ -189,7 +190,7 @@ class _MembershipScreenState extends State<MembershipScreen> {
                     ),
                     const SizedBox(height: AppDimens.space6),
                     for (final plan in _plans)
-                      _PlanTile(plan: plan, busy: busy, onUpgrade: () => _upgrade(plan.name.toLowerCase())),
+                      _PlanTile(plan: plan, busy: busy, onUpgrade: () => _upgrade(plan)),
                     const SizedBox(height: AppDimens.space3),
                     AppCard(
                       onTap: busy ? null : _buyGoldPass,
