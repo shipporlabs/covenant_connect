@@ -3,6 +3,9 @@
 /// active_benefits, unlocks, bundles, activity, usage, purchases.
 /// Prices and wording come from the server; the lists below are only a
 /// fallback for when the section can't be read.
+library;
+
+export 'payment.dart';
 
 int? _int(Object? v) {
   if (v is num) return v.toInt();
@@ -347,40 +350,6 @@ class PointsWallet {
       lifetimePurchased: _int(usage['lifetime_purchased']),
       lifetimeSpent: _int(usage['lifetime_spent']),
       payments: payments,
-    );
-  }
-}
-
-/// `payment` from `GET /checkout-status?reference=` (§4.3).
-class PaymentCheck {
-  const PaymentCheck({required this.status, this.credits, this.currency, this.amountMinor, this.walletTotal, this.reference});
-
-  /// paid / pending / failed / missing.
-  final String status;
-  final int? credits;
-  final String? currency;
-  final int? amountMinor;
-  final int? walletTotal;
-  final String? reference;
-
-  bool get paid => status == 'paid';
-  bool get failed => status == 'failed';
-  bool get settled => status != 'pending';
-
-  static PaymentCheck fromStatus(Map<String, dynamic> map) {
-    final p = map['payment'];
-    final wallet = _map(map['wallet']);
-    if (p is! Map) return PaymentCheck(status: 'missing', walletTotal: _int(wallet['total']));
-    final payment = Map<String, dynamic>.from(p);
-    final raw = (_str(payment['status']) ?? 'pending').toLowerCase();
-    final status = payment['paid'] == true || raw == 'paid' || raw == 'active' ? 'paid' : (raw == 'failed' ? 'failed' : 'pending');
-    return PaymentCheck(
-      status: status,
-      credits: _int(payment['credits']),
-      currency: _str(payment['currency']),
-      amountMinor: _int(payment['amount_minor']),
-      walletTotal: _int(wallet['total']),
-      reference: _str(payment['reference']),
     );
   }
 }

@@ -1,5 +1,7 @@
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../models/checkout_status.dart';
+import '../models/payment.dart';
+import 'payments_repository.dart';
 import '../models/membership_plan.dart';
 import '../services/public_api_client.dart';
 import 'profile_repository.dart';
@@ -97,49 +99,26 @@ class MembershipRepository {
   /// `'week'` for the one-off 7-Day Gold Pass (`tier: 'gold'`) — see
   /// [startGoldPassCheckout]. [mode] is `'subscribe'` unless the team
   /// confirms another value is needed.
-  Future<String> startCheckout({
+  Future<CheckoutStart> startCheckout({
     required String tier,
     String interval = 'monthly',
     String currency = 'NGN',
     String mode = 'subscribe',
     String? returnUrl,
-  }) async {
-    final result = await _api.post('/api/public/mobile/checkout', {
-      'kind': 'membership',
-      'tier': tier,
-      'interval': interval,
-      'currency': currency,
-      'mode': mode,
-      if (returnUrl != null) 'return_url': returnUrl,
-    });
-    final url = result['url'] as String?;
-    if (url == null) throw StateError('checkout did not return a url.');
-    return url;
-  }
+  }) =>
+      PaymentsRepository().start({
+        'kind': 'membership',
+        'tier': tier,
+        'interval': interval,
+        'currency': currency,
+        'mode': mode,
+        if (returnUrl != null) 'return_url': returnUrl,
+      });
 
   /// The 7-day pass is confirmed as exactly `tier:"gold", interval:"week"`
   /// — a one-off, no-renewal product, not a separate `kind`.
-  Future<String> startGoldPassCheckout({String currency = 'NGN', String? returnUrl}) =>
+  Future<CheckoutStart> startGoldPassCheckout({String currency = 'NGN', String? returnUrl}) =>
       startCheckout(tier: 'gold', interval: 'week', currency: currency, returnUrl: returnUrl);
-
-  /// Starts a Paystack checkout for a Covenant Points bundle —
-  /// confirmed shape: `{"kind":"points","bundle":"240","currency":"NGN"}`,
-  /// same `{"url": "..."}` response and webhook-only crediting as
-  /// membership checkout. [bundle] is the bundle identifier the pricing
-  /// screen shows (e.g. `"240"` for a 240-point bundle) — the guide
-  /// doesn't enumerate the valid bundle values, so pass whatever the
-  /// Points UI is offering.
-  Future<String> startPointsCheckout({required String bundle, String currency = 'NGN', String? returnUrl}) async {
-    final result = await _api.post('/api/public/mobile/checkout', {
-      'kind': 'points',
-      'bundle': bundle,
-      'currency': currency,
-      if (returnUrl != null) 'return_url': returnUrl,
-    });
-    final url = result['url'] as String?;
-    if (url == null) throw StateError('checkout did not return a url.');
-    return url;
-  }
 
   /// Polls payment confirmation — confirmed shape:
   /// `GET /api/public/mobile/checkout-status`. Call this every 3 seconds

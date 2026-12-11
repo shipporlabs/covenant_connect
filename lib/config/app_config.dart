@@ -19,6 +19,15 @@ class AppConfig {
   /// — useful for testing against staging, not used by default here.)
   static const String publicApiBaseUrl = 'https://covenantconnect.app';
 
+  /// Paystack **public** key for the in-app card sheet (mobile API v4.1
+  /// §3). Safe to ship; never put the secret `sk_…` key in the app. Use
+  /// the live key (`pk_live_…`) with the live website — a test key can't
+  /// open a payment the live server created. Pass it at build time:
+  ///   flutter build apk --dart-define=PAYSTACK_PUBLIC_KEY=pk_live_…
+  /// Left empty, payments skip the sheet and open the in-app Paystack
+  /// page instead (still inside the app).
+  static const String paystackPublicKey = String.fromEnvironment('PAYSTACK_PUBLIC_KEY');
+
   /// Custom URL scheme this app registers for auth deep links (email
   /// confirmation return, password recovery return). You still need to
   /// register this scheme natively:

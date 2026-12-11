@@ -1,0 +1,138 @@
+/// Paying inside the app — mobile API v4.1. Shared by membership,
+/// Covenant Points and Sparks.
+
+int? _int(Object? v) {
+  if (v is num) return v.toInt();
+  if (v is String) return int.tryParse(v);
+  return null;
+}
+
+String? _str(Object? v) {
+  if (v == null) return null;
+  final s = v.toString().trim();
+  return s.isEmpty ? null : s;
+}
+
+/// What `POST /checkout` returns for every kind (v4.1 §2).
+class CheckoutStart {
+  const CheckoutStart({
+    required this.url,
+    required this.reference,
+    required this.returnUrl,
+    this.accessCode,
+    this.nativeSheet = false,
+    this.raw = const {},
+  });
+
+  /// The full Paystack page for this payment (embedded screen, §4).
+  final String url;
+
+  /// The only thing `GET /checkout-status` needs. Saved on the device.
+  final String reference;
+
+  /// Reaching this address means "the embedded screen is finished".
+  final String returnUrl;
+
+  /// For the native card sheet; null when [nativeSheet] is false.
+  final String? accessCode;
+  final bool nativeSheet;
+
+  /// The whole response (`purchase` for Points, `order` for Sparks).
+  final Map<String, dynamic> raw;
+
+  Map<String, dynamic>? get order => raw['order'] is Map ? Map<String, dynamic>.from(raw['order'] as Map) : null;
+
+  factory CheckoutStart.fromMap(Map<String, dynamic> map, {String fallbackReturnUrl = 'https://covenantconnect.app/dashboard'}) {
+    final payment = map['payment'] is Map ? Map<String, dynamic>.from(map['payment'] as Map) : const <String, dynamic>{};
+    final url = _str(map['url']);
+    if (url == null) throw StateError("Couldn't start the payment. Please try again.");
+    return CheckoutStart(
+      url: url,
+      reference: _str(map['reference']) ?? '',
+      returnUrl: _str(map['return_url']) ?? fallbackReturnUrl,
+      accessCode: _str(map['access_code']),
+      nativeSheet: payment['native_sheet'] == true,
+      raw: map,
+    );
+  }
+}
+
+/// `payment` from `GET /checkout-status?reference=` (v3.9 §4.3,
+/// v4.0 §5, v4.1 §5).
+class PaymentCheck {
+  const PaymentCheck({
+    required this.status,
+    this.kind,
+    this.credits,
+    this.currency,
+    this.amountMinor,
+    this.walletTotal,
+    this.reference,
+    this.orderId,
+    this.title,
+    this.statusLabel,
+  });
+
+  /// paid / pending / failed / missing — plus cancelled when the member
+  /// backed out of paying (set by the app, not the server).
+  final String status;
+  final String? kind;
+  final int? credits;
+  final String? currency;
+  final int? amountMinor;
+  final int? walletTotal;
+  final String? reference;
+
+  /// Sparks: the order to open once paid.
+  final String? orderId;
+  final String? title;
+  final String? statusLabel;
+
+  bool get paid => status == 'paid';
+  bool get failed => status == 'failed';
+  bool get cancelled => status == 'cancelled';
+  bool get missing => status == 'missing';
+  bool get settled => paid || failed || missing;
+
+  PaymentCheck withStatus(String s) => PaymentCheck(
+        status: s,
+        kind: kind,
+        credits: credits,
+        currency: currency,
+        amountMinor: amountMinor,
+        walletTotal: walletTotal,
+        reference: reference,
+        orderId: orderId,
+        title: title,
+        statusLabel: statusLabel,
+      );
+
+  static PaymentCheck fromStatus(Map<String, dynamic> map) {
+    final p = map['payment'];
+    final walletRaw = map['wallet'];
+    final walletTotal = walletRaw is Map ? _int(walletRaw['total']) : null;
+    if (p is! Map) return PaymentCheck(status: 'missing', walletTotal: walletTotal);
+    final payment = Map<String, dynamic>.from(p);
+    final raw = (_str(payment['status']) ?? 'pending').toLowerCase();
+    final String status;
+    if (payment['paid'] == true || raw == 'paid' || raw == 'active') {
+      status = 'paid';
+    } else if (raw == 'failed') {
+      status = 'failed';
+    } else {
+      status = 'pending';
+    }
+    return PaymentCheck(
+      status: status,
+      kind: _str(payment['kind']),
+      credits: _int(payment['credits']),
+      currency: _str(payment['currency']),
+      amountMinor: _int(payment['amount_minor']),
+      walletTotal: walletTotal,
+      reference: _str(payment['reference']),
+      orderId: _str(payment['order_id']),
+      title: _str(payment['title']),
+      statusLabel: _str(payment['status_label']),
+    );
+  }
+}

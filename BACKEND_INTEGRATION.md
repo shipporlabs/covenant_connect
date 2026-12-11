@@ -369,6 +369,49 @@ pull-to-refresh via `RefreshIndicator`; added on top of that:
   doing — the manual refresh button and pull-to-refresh gesture still
   report errors directly since those are user-initiated.
 
+## 0o. December 2026 — v4.1 every payment inside the app; v4.0 Covenant Sparks
+
+**In-app payments (v4.1)** — `lib/services/in_app_payment.dart` runs every
+payment (membership, Points, the number-exchange top-up, Sparks):
+1. `POST /checkout` → `CheckoutStart` (`access_code`, `url`, `reference`,
+   `return_url`, `payment.native_sheet`). The reference is saved at once
+   (`PendingPaymentStore`).
+2. `native_sheet` and a public key built in → Paystack's card sheet
+   (`lib/services/paystack_sheet.dart`, `paystack_flutter_sdk`). Cancelled
+   or declined → "Try card again" / "Pay another way". Sheet can't open →
+   straight to the in-app page.
+3. "Pay another way" / no sheet → `SecurePaymentScreen` (webview_flutter,
+   "Secure payment", close button). Reaching `return_url` is blocked and
+   closes it; banking-app links go to the phone.
+4. `GET /checkout-status?reference=` every 3 s for 60 s (then every 5 s up
+   to 3 min after the in-app page, for transfers). Closed by the member →
+   checked once, then back to the choices.
+5. App closed mid-payment: checked on start, on foreground and when a pay
+   or wallet screen opens (`PendingPaymentWatcher`); paid → a snackbar on
+   any screen (Sparks: "View" opens the order); pending > 24 h → cleared.
+
+Set-up: `MainActivity` now extends `FlutterFragmentActivity`; compileSdk ≥ 35;
+ProGuard keeps `com.paystack.**`. **Public key:** build with
+`--dart-define=PAYSTACK_PUBLIC_KEY=pk_live_…` (live key with the live site).
+Without it the app skips the sheet and uses the in-app page — still no
+browser. No `launchUrl` to Paystack remains.
+
+**Covenant Sparks (v4.0)** replaces the old direct-table Sparks screens:
+shop (`GET /sparks`, categories, NGN/USD, emoji tile when no picture,
+empty-shop text), product (`?id=`, share link), buy form driven by
+`form` (recipient from `recipients` or "Just for me", note, date picker
+from today WAT, address/timing, field-level errors for `date_*`,
+`delivery_required`, `not_connected`), pay in-app → order screen. My
+Sparks (`GET /spark-orders`, Sent / Received), order (`?id=`: status pill,
+five-step progress, needs-review / reschedule / refund / dispute lines,
+delivery block with `open_delivery` per tap, timeline in WAT, receipt PDF
+refreshed before opening, Ask to cancel and Report a problem with up to 5
+photos uploaded to `spark-evidence/<user id>/…`). Receipts screen: Sparks
+rows open their order.
+
+**Store review (v4.1 §9):** Apple and Google may require their own billing
+for digital items (membership, Points). Check before submitting.
+
 ## 0n. December 2026 — v3.9 Covenant Points wired to the real API
 
 - `lib/models/points.dart` now reads the exact v3.9 shapes: `wallet

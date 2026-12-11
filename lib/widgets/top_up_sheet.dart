@@ -1,104 +1,12 @@
-import 'dart:async';
 import 'package:flutter/material.dart';
-import 'package:url_launcher/url_launcher.dart';
 import '../models/points.dart';
 import '../repositories/points_repository.dart';
 import '../services/backend_error.dart';
+import '../services/in_app_payment.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_dimens.dart';
 import '../theme/app_text_styles.dart';
 import 'screen_kit.dart';
-
-/// Paying for a Points bundle — v3.9 §4.
-///
-/// Starts the checkout, opens Paystack in an in-app browser, then asks
-/// `GET /checkout-status?reference=` whether this payment went through.
-/// While the page is open it checks every few seconds (and closes the
-/// page once paid); when the member comes back to the app — or taps
-/// "I've finished paying" — it checks every 3 seconds for up to a minute.
-/// Reaching the return address doesn't prove payment; only the check does.
-class PointsPaymentFlow {
-  PointsPaymentFlow(this.repository);
-
-  final PointsRepository repository;
-  final _checkNow = Completer<void>();
-
-  /// The member says they've finished on the payment page.
-  void checkNow() {
-    if (!_checkNow.isCompleted) _checkNow.complete();
-  }
-
-  Future<PaymentCheck> run({
-    required PointsBundle bundle,
-    required String currency,
-    VoidCallback? onOpened,
-    VoidCallback? onConfirming,
-  }) async {
-    final started = await repository.startCheckout(bundle, currency);
-    final observer = _ResumeObserver(checkNow);
-    WidgetsBinding.instance.addObserver(observer);
-    try {
-      final opened = await launchUrl(Uri.parse(started.url), mode: LaunchMode.inAppBrowserView);
-      if (!opened) throw StateError("Couldn't open the payment page.");
-      onOpened?.call();
-
-      // While the page is open: a light check every 4 seconds, up to 15 min.
-      final until = DateTime.now().add(const Duration(minutes: 15));
-      while (!_checkNow.isCompleted && DateTime.now().isBefore(until)) {
-        await Future.any([_checkNow.future, Future<void>.delayed(const Duration(seconds: 4))]);
-        if (_checkNow.isCompleted) break;
-        final check = await _safeCheck(started.reference);
-        if (check != null && check.paid) {
-          await _closeBrowser();
-          return check;
-        }
-      }
-
-      onConfirming?.call();
-      PaymentCheck? last;
-      for (var i = 0; i < 20; i++) {
-        last = await _safeCheck(started.reference);
-        if (last != null && last.settled) {
-          await _closeBrowser();
-          return last;
-        }
-        await Future<void>.delayed(const Duration(seconds: 3));
-      }
-      return last ?? const PaymentCheck(status: 'pending');
-    } finally {
-      WidgetsBinding.instance.removeObserver(observer);
-    }
-  }
-
-  Future<PaymentCheck?> _safeCheck(String reference) async {
-    try {
-      return await repository.checkPayment(reference);
-    } catch (_) {
-      return null;
-    }
-  }
-
-  Future<void> _closeBrowser() async {
-    try {
-      if (await supportsCloseForLaunchMode(LaunchMode.inAppBrowserView)) await closeInAppWebView();
-    } catch (_) {}
-  }
-}
-
-class _ResumeObserver with WidgetsBindingObserver {
-  _ResumeObserver(this.onResume);
-  final VoidCallback onResume;
-  bool _left = false;
-
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.paused || state == AppLifecycleState.inactive) _left = true;
-    if (state == AppLifecycleState.resumed && _left) onResume();
-  }
-}
-
-const stillConfirmingMessage = "We're still confirming your payment. Your Points will appear as soon as it's confirmed.";
-const paymentFailedMessage = "That payment didn't go through. You have not been charged.";
 
 /// v3.9 §5 step 2 — the top-up sheet for any "not enough Points" moment.
 /// It sits over the current screen, so closing it returns the member to
@@ -134,9 +42,9 @@ class _TopUpSheetState extends State<_TopUpSheet> {
   PointsBundle? _selected;
   String _currency = 'NGN';
   bool _loading = true;
-  String? _phase; // null, 'paying', 'confirming'
+  PayPhase? _phase;
+  bool _starting = false;
   String? _error;
-  PointsPaymentFlow? _flow;
 
   @override
   void initState() {
@@ -171,24 +79,25 @@ class _TopUpSheetState extends State<_TopUpSheet> {
     return sorted.isEmpty ? null : sorted.last;
   }
 
+  /// v4.1: paid inside the app — card sheet, or Paystack's page for
+  /// "Pay another way" — while this sheet stays open underneath.
   Future<void> _buy() async {
     final bundle = _selected;
-    if (bundle == null || _phase != null) return;
-    final flow = PointsPaymentFlow(_repository);
+    if (bundle == null || _busy) return;
     setState(() {
-      _flow = flow;
-      _phase = 'starting';
+      _starting = true;
       _error = null;
     });
     try {
-      final check = await flow.run(
-        bundle: bundle,
-        currency: _currency,
-        onOpened: () {
-          if (mounted) setState(() => _phase = 'paying');
-        },
-        onConfirming: () {
-          if (mounted) setState(() => _phase = 'confirming');
+      final start = await _repository.startCheckout(bundle, _currency);
+      if (!mounted) return;
+      setState(() => _starting = false);
+      final check = await payInApp(
+        context,
+        start: start,
+        kind: 'points',
+        onPhase: (p) {
+          if (mounted) setState(() => _phase = p);
         },
       );
       if (!mounted) return;
@@ -196,7 +105,7 @@ class _TopUpSheetState extends State<_TopUpSheet> {
         Navigator.of(context).pop(check);
       } else if (check.failed) {
         setState(() => _error = paymentFailedMessage);
-      } else {
+      } else if (!check.cancelled) {
         final messenger = ScaffoldMessenger.of(context);
         Navigator.of(context).pop();
         messenger.showSnackBar(const SnackBar(content: Text(stillConfirmingMessage)));
@@ -206,12 +115,14 @@ class _TopUpSheetState extends State<_TopUpSheet> {
     } finally {
       if (mounted) {
         setState(() {
+          _starting = false;
           _phase = null;
-          _flow = null;
         });
       }
     }
   }
+
+  bool get _busy => _starting || _phase != null;
 
   @override
   Widget build(BuildContext context) {
@@ -245,7 +156,7 @@ class _TopUpSheetState extends State<_TopUpSheet> {
                             ),
                           ),
                           IconButton(
-                            onPressed: _phase == null ? () => Navigator.of(context).pop() : null,
+                            onPressed: _busy ? null : () => Navigator.of(context).pop(),
                             icon: const Icon(Icons.close, color: AppColors.cream),
                           ),
                         ],
@@ -258,7 +169,7 @@ class _TopUpSheetState extends State<_TopUpSheet> {
                       const SizedBox(height: AppDimens.space4),
                       CurrencySwitch(
                         value: _currency,
-                        onChanged: _phase == null ? (c) => setState(() => _currency = c) : null,
+                        onChanged: _busy ? null : (c) => setState(() => _currency = c),
                       ),
                       const SizedBox(height: AppDimens.space3),
                       ConstrainedBox(
@@ -275,7 +186,7 @@ class _TopUpSheetState extends State<_TopUpSheet> {
                                       currency: _currency,
                                       selected: b.id == _selected?.id,
                                       notEnough: b.points < gap,
-                                      onTap: _phase == null ? () => setState(() => _selected = b) : null,
+                                      onTap: _busy ? null : () => setState(() => _selected = b),
                                     ),
                                   ),
                             ],
@@ -287,22 +198,17 @@ class _TopUpSheetState extends State<_TopUpSheet> {
                         Text(_error!, style: AppTextStyles.body(color: AppColors.alert)),
                       ],
                       const SizedBox(height: AppDimens.space3),
-                      if (_phase == 'paying') ...[
-                        Text('Finish paying on the Paystack page.', style: AppTextStyles.secondary()),
-                        const SizedBox(height: AppDimens.space2),
-                        BigSecondaryButton(label: "I've finished paying", onPressed: () => _flow?.checkNow()),
-                      ] else
-                        BigPrimaryButton(
-                          label: _phase == 'confirming'
-                              ? 'Confirming your payment…'
-                              : _selected == null
-                                  ? 'Choose a bundle'
-                                  : 'Buy ${formatCount(_selected!.points)} Points · ${formatMoney(_selected!.minorFor(_currency) ?? 0, _currency)}',
-                          busy: _phase != null,
-                          onPressed: _selected == null ? null : _buy,
-                        ),
+                      BigPrimaryButton(
+                        label: _phase == PayPhase.confirming
+                            ? 'Confirming your payment…'
+                            : _selected == null
+                                ? 'Choose a bundle'
+                                : 'Buy ${formatCount(_selected!.points)} Points · ${formatMoney(_selected!.minorFor(_currency) ?? 0, _currency)}',
+                        busy: _busy,
+                        onPressed: _selected == null ? null : _buy,
+                      ),
                       const SizedBox(height: AppDimens.space2),
-                      Center(child: Text('Paystack · card or transfer. Points never expire.', style: AppTextStyles.secondary())),
+                      Center(child: Text('Pay by card, transfer or USSD without leaving the app. Points never expire.', style: AppTextStyles.secondary(), textAlign: TextAlign.center)),
                     ],
                   ),
       ),

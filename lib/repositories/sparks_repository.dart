@@ -1,137 +1,159 @@
+import 'dart:typed_data';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import '../models/payment.dart';
 import '../models/spark.dart';
-import 'profile_repository.dart';
+import '../services/public_api_client.dart';
+import 'payments_repository.dart';
 
-/// Sparks marketplace (v2 guide "Sparks marketplace" section). Real
-/// tables: `vendors`, `spark_services`, `spark_orders` — see the doc
-/// comments in `spark.dart` for exactly how this differs from the
-/// earlier guess at a single flat `sparks` table (which never existed).
-/// `spark_order_deliveries` (files/notes delivered post-purchase) and
-/// `spark_disputes` are confirmed real tables the app doesn't read yet.
+/// Covenant Sparks — mobile API v4.0, paid inside the app (v4.1).
 class SparksRepository {
-  SparksRepository({ProfileRepository? profileRepository}) : _profileRepository = profileRepository ?? ProfileRepository();
+  SparksRepository({PublicApiClient? apiClient}) : _api = apiClient ?? PublicApiClient();
 
-  final ProfileRepository _profileRepository;
+  final PublicApiClient _api;
 
-  SupabaseClient get _client => Supabase.instance.client;
+  static const returnUrl = 'https://covenantconnect.app/dashboard/sparks';
+  static const evidenceBucket = 'spark-evidence';
 
-  /// Live, purchasable listings. "Live" is read here as `active = true`
-  /// and `status = 'approved'`, matching the guide's access-rule label
-  /// "Live services are publicly readable" — the exact filter isn't
-  /// spelled out beyond that name, so this is a reasonable reading, not
-  /// a confirmed query.
-  Future<List<Spark>> fetchAll({String? category}) async {
-    var query = _client.from('spark_services').select().eq('active', true).eq('status', 'approved');
-    if (category != null && category != 'All') {
-      query = query.eq('spark_type', category.toLowerCase());
-    }
-    final rows = await query.order('sort_order');
-    final list = (rows as List).cast<Map<String, dynamic>>();
-    final vendorNames = await _vendorNamesById(list.map((r) => r['vendor_id']?.toString()).whereType<String>().toSet());
-    return list.map((row) => Spark.fromMap(row, vendorName: vendorNames[row['vendor_id']?.toString()])).toList();
+  /// §2 — reload each time the shop opens; never cache prices for long.
+  Future<SparkShop> shop({String? type}) async {
+    final r = await _api.get('/api/public/mobile/sparks', query: {if (type != null && type != 'all') 'type': type});
+    return SparkShop.fromMap(r);
   }
 
-  Future<Spark> sparkDetails(String sparkId) async {
-    final row = Map<String, dynamic>.from(await _client.from('spark_services').select().eq('id', sparkId).single());
-    final vendorId = row['vendor_id']?.toString();
-    final vendorNames = vendorId == null ? const <String, String>{} : await _vendorNamesById({vendorId});
-    return Spark.fromMap(row, vendorName: vendorNames[vendorId]);
+  /// §2 `?id=` — `{product, recipients}`; 404 "That Spark is no longer available."
+  Future<({SparkProduct product, List<SparkRecipient> recipients})> product(String id) async {
+    final r = await _api.get('/api/public/mobile/sparks', query: {'id': id});
+    final p = r['product'];
+    if (p is! Map) throw StateError('That Spark is no longer available.');
+    final recipients = (r['recipients'] is List ? r['recipients'] as List : const [])
+        .whereType<Map>()
+        .map((e) => SparkRecipient.fromMap(Map<String, dynamic>.from(e)))
+        .toList();
+    return (product: SparkProduct.fromMap(Map<String, dynamic>.from(p)), recipients: recipients);
   }
 
-  Future<Map<String, String>> _vendorNamesById(Set<String> vendorIds) async {
-    if (vendorIds.isEmpty) return const {};
-    try {
-      final rows = await _client.from('vendors').select('id, business_name').inFilter('id', vendorIds.toList());
-      return {for (final r in (rows as List).cast<Map<String, dynamic>>()) r['id'].toString(): (r['business_name'] ?? '').toString()};
-    } catch (_) {
-      return const {};
-    }
-  }
-
-  /// Creates a `spark_orders` row directly — row-level security
-  /// explicitly allows "Members create their own spark orders (insert)",
-  /// unlike membership/Points checkout, which must go through the
-  /// backend (§8/§9). This only creates the order as `status: 'pending'`
-  /// with the confirmed columns; it does **not** collect payment. The
-  /// guide documents Paystack as the live provider and describes the
-  /// membership/Points payment flow in detail (§9), but doesn't spell out
-  /// how a `spark_orders` charge is actually collected client-side (a
-  /// hosted checkout link, a webhook flipping `status`, etc.) — treat
-  /// checkout as "order placed, payment/confirmation flow to be
-  /// confirmed with the Covenant Connect team" until that's clarified.
-  Future<String> placeOrder({
-    required String serviceId,
-    required String vendorId,
+  /// §4 — the buy form. Refusals come back as [SparkCheckoutException]
+  /// with the field they belong to.
+  Future<CheckoutStart> checkout({
+    required String productId,
+    required String currency,
     String? recipientProfileId,
     String? note,
+    String? scheduledFor,
     String? deliveryDetails,
-    required int amountMinor,
-    String currency = 'NGN',
-    String sparkType = 'gift',
   }) async {
-    final myProfileId = (await _profileRepository.myProfile()).id;
-    final row = await _client
-        .from('spark_orders')
-        .insert({
-          'buyer_profile_id': myProfileId,
-          if (recipientProfileId != null) 'recipient_profile_id': recipientProfileId,
-          'service_id': serviceId,
-          'vendor_id': vendorId,
-          'spark_type': sparkType,
-          if ((note ?? '').isNotEmpty) 'note': note,
-          if ((deliveryDetails ?? '').isNotEmpty) 'delivery_details': deliveryDetails,
-          'currency': currency,
-          'amount_minor': amountMinor,
-        })
-        .select()
-        .single();
-    return row['id'].toString();
-  }
-
-  Future<List<SparkOrder>> myOrders() async {
-    final myProfileId = await _myProfileIdOrNull();
-    if (myProfileId == null) return const [];
     try {
-      final rows = await _client.from('spark_orders').select().eq('buyer_profile_id', myProfileId).order('created_at', ascending: false);
-      final list = (rows as List).cast<Map<String, dynamic>>();
-      final titles = await _serviceTitlesById(list.map((r) => r['service_id']?.toString()).whereType<String>().toSet());
-      return list.map((row) => SparkOrder.fromMap(row, sparkTitle: titles[row['service_id']?.toString()])).toList();
-    } catch (_) {
-      return const [];
+      return await PaymentsRepository().start({
+        'kind': 'spark',
+        'product_id': productId,
+        'currency': currency,
+        'recipient_profile_id': recipientProfileId,
+        if ((note ?? '').isNotEmpty) 'note': note,
+        if (scheduledFor != null) 'scheduled_for': scheduledFor,
+        if ((deliveryDetails ?? '').isNotEmpty) 'delivery_details': deliveryDetails,
+        'return_url': returnUrl,
+      }, fallbackReturnUrl: returnUrl);
+    } on PublicApiException catch (e) {
+      throw SparkCheckoutException.from(e);
     }
   }
 
-  Future<SparkOrder?> orderDetails(String orderId) async {
-    try {
-      final row = Map<String, dynamic>.from(await _client.from('spark_orders').select().eq('id', orderId).single());
-      final serviceId = row['service_id']?.toString();
-      String? title;
-      if (serviceId != null) {
-        final titles = await _serviceTitlesById({serviceId});
-        title = titles[serviceId];
+  /// §6 — sent and received, newest first.
+  Future<List<SparkOrder>> orders() async {
+    final r = await _api.get('/api/public/mobile/spark-orders');
+    return (r['orders'] is List ? r['orders'] as List : const [])
+        .whereType<Map>()
+        .map((e) => SparkOrder.fromMap(Map<String, dynamic>.from(e)))
+        .toList();
+  }
+
+  /// §7.
+  Future<SparkOrderDetail> order(String id) async {
+    final r = await _api.get('/api/public/mobile/spark-orders', query: {'id': id});
+    return SparkOrderDetail.fromMap(r);
+  }
+
+  /// §7.2 — a fresh 5-minute link each tap; never saved.
+  Future<String> openDelivery(String deliveryId) async {
+    final r = await _api.post('/api/public/mobile/spark-orders', {'action': 'open_delivery', 'delivery_id': deliveryId});
+    final url = (r['url'] ?? '').toString();
+    if (url.isEmpty) throw StateError('That delivery is not available.');
+    return url;
+  }
+
+  /// §8.1 — returns the refreshed order.
+  Future<SparkOrderDetail> cancel(String orderId, String reason) async {
+    final r = await _api.post('/api/public/mobile/spark-orders', {'action': 'cancel', 'order_id': orderId, 'reason': reason});
+    return SparkOrderDetail.fromMap(r);
+  }
+
+  /// §8.2 — evidence goes to `spark-evidence/<user id>/<timestamp>-<name>`
+  /// first (up to 5 files of 5 MB).
+  Future<SparkOrderDetail> report(
+    String orderId, {
+    required String reason,
+    String? detail,
+    List<({Uint8List bytes, String name, String contentType})> evidence = const [],
+  }) async {
+    final client = Supabase.instance.client;
+    final userId = client.auth.currentUser?.id;
+    final paths = <String>[];
+    if (evidence.isNotEmpty) {
+      if (userId == null) throw StateError('Please sign in again.');
+      for (final f in evidence.take(5)) {
+        final safe = f.name.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
+        var name = '${DateTime.now().millisecondsSinceEpoch}-$safe';
+        if (name.length > 120) name = name.substring(name.length - 120);
+        final path = '$userId/$name';
+        await client.storage
+            .from(evidenceBucket)
+            .uploadBinary(path, f.bytes, fileOptions: FileOptions(contentType: f.contentType, upsert: false));
+        paths.add(path);
       }
-      return SparkOrder.fromMap(row, sparkTitle: title);
-    } catch (_) {
-      return null;
     }
+    final r = await _api.post('/api/public/mobile/spark-orders', {
+      'action': 'report',
+      'order_id': orderId,
+      'reason': reason,
+      if ((detail ?? '').isNotEmpty) 'detail': detail,
+      if (paths.isNotEmpty) 'evidence_paths': paths,
+    });
+    return SparkOrderDetail.fromMap(r);
+  }
+}
+
+/// §4 refusals, tied to the form field they belong to.
+class SparkCheckoutException implements Exception {
+  SparkCheckoutException(this.message, {this.field, this.code, this.goBack = false, this.otherCurrency = false, this.toProfile = false});
+
+  final String message;
+
+  /// date, delivery or recipient.
+  final String? field;
+  final String? code;
+
+  /// Product gone or vendor paused — back to the shop and reload.
+  final bool goBack;
+  final bool otherCurrency;
+  final bool toProfile;
+
+  factory SparkCheckoutException.from(PublicApiException e) {
+    // The short code may be in `code` (with the sentence in `error`) or
+    // in `error` (with the sentence in `message`) — accept both.
+    final code = e.code ?? e.errorCode ?? '';
+    final msg = e.message ?? 'Something went wrong. Please try again.';
+    final lower = msg.toLowerCase();
+    if (code.startsWith('date_')) return SparkCheckoutException(msg, field: 'date', code: code);
+    if (code == 'delivery_required') return SparkCheckoutException(msg, field: 'delivery', code: code);
+    if (code == 'not_connected') return SparkCheckoutException(msg, field: 'recipient', code: code);
+    if (lower.contains('no longer available') || lower.contains('not accepting orders')) {
+      return SparkCheckoutException(msg, goBack: true);
+    }
+    if (lower.contains('usd price') || lower.contains('ngn price')) return SparkCheckoutException(msg, otherCurrency: true);
+    if (lower.contains('email address')) return SparkCheckoutException(msg, toProfile: true);
+    return SparkCheckoutException(msg, code: code);
   }
 
-  Future<Map<String, String>> _serviceTitlesById(Set<String> serviceIds) async {
-    if (serviceIds.isEmpty) return const {};
-    try {
-      final rows = await _client.from('spark_services').select('id, title').inFilter('id', serviceIds.toList());
-      return {for (final r in (rows as List).cast<Map<String, dynamic>>()) r['id'].toString(): (r['title'] ?? '').toString()};
-    } catch (_) {
-      return const {};
-    }
-  }
-
-  Future<String?> _myProfileIdOrNull() async {
-    if (_client.auth.currentUser == null) return null;
-    try {
-      return (await _profileRepository.myProfile()).id;
-    } catch (_) {
-      return null;
-    }
-  }
+  @override
+  String toString() => message;
 }

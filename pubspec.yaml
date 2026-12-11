@@ -67,6 +67,12 @@ dependencies:
   audioplayers: ^6.1.0
   path_provider: ^2.1.4
 
+  # In-app payments (v4.1): Paystack's own card sheet (beta — `any` lets
+  # pub pick the current release; pubspec.lock then pins it) and an
+  # in-app WebView for "Pay another way" (transfer, USSD, bank).
+  paystack_flutter_sdk: any
+  webview_flutter: ^4.10.0
+
 dev_dependencies:
   flutter_test:
     sdk: flutter

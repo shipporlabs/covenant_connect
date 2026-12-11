@@ -5,6 +5,8 @@ import '../../models/points.dart';
 import '../../repositories/messaging_repository.dart';
 import '../../repositories/points_repository.dart';
 import '../../services/backend_error.dart';
+import '../../services/in_app_payment.dart';
+import '../../services/pending_payment_watcher.dart';
 import '../../theme/app_colors.dart';
 import '../../theme/app_dimens.dart';
 import '../../theme/app_text_styles.dart';
@@ -265,6 +267,14 @@ class PointsWalletScreen extends StatefulWidget {
 }
 
 class _PointsWalletScreenState extends State<PointsWalletScreen> with _WalletLoader {
+  @override
+  void initState() {
+    super.initState();
+    PendingPaymentWatcher.check().then((_) {
+      if (mounted) reload();
+    });
+  }
+
   Future<void> _open(String path) async {
     await context.push(path);
     if (mounted) reload();
@@ -454,25 +464,33 @@ class BuyPointsScreen extends StatefulWidget {
 class _BuyPointsScreenState extends State<BuyPointsScreen> with _WalletLoader {
   PointsBundle? _selected;
   String _currency = 'NGN';
-  String? _phase; // starting, paying, confirming
-  PointsPaymentFlow? _flow;
+  PayPhase? _phase;
+  bool _starting = false;
 
+  bool get _busy => _starting || _phase != null;
+
+  @override
+  void initState() {
+    super.initState();
+    PendingPaymentWatcher.check();
+  }
+
+  /// v4.1 — card sheet first, Paystack's page inside the app otherwise.
   Future<void> _pay(PointsBundle bundle) async {
-    final flow = PointsPaymentFlow(repository);
     setState(() {
       _selected = bundle;
-      _flow = flow;
-      _phase = 'starting';
+      _starting = true;
     });
     try {
-      final check = await flow.run(
-        bundle: bundle,
-        currency: _currency,
-        onOpened: () {
-          if (mounted) setState(() => _phase = 'paying');
-        },
-        onConfirming: () {
-          if (mounted) setState(() => _phase = 'confirming');
+      final start = await repository.startCheckout(bundle, _currency);
+      if (!mounted) return;
+      setState(() => _starting = false);
+      final check = await payInApp(
+        context,
+        start: start,
+        kind: 'points',
+        onPhase: (p) {
+          if (mounted) setState(() => _phase = p);
         },
       );
       if (!mounted) return;
@@ -480,7 +498,7 @@ class _BuyPointsScreenState extends State<BuyPointsScreen> with _WalletLoader {
         context.pushReplacement('/profile/points/added', extra: repository.purchaseFrom(check, bundle, _currency));
       } else if (check.failed) {
         _say(context, paymentFailedMessage);
-      } else {
+      } else if (!check.cancelled) {
         _say(context, stillConfirmingMessage);
       }
     } catch (error) {
@@ -488,8 +506,8 @@ class _BuyPointsScreenState extends State<BuyPointsScreen> with _WalletLoader {
     } finally {
       if (mounted) {
         setState(() {
+          _starting = false;
           _phase = null;
-          _flow = null;
         });
       }
     }
@@ -514,7 +532,7 @@ class _BuyPointsScreenState extends State<BuyPointsScreen> with _WalletLoader {
           children: [
             Text('Points never expire. Pay once, use any time.', style: AppTextStyles.body(color: AppColors.muted)),
             const SizedBox(height: AppDimens.space4),
-            CurrencySwitch(value: _currency, onChanged: _phase == null ? (c) => setState(() => _currency = c) : null),
+            CurrencySwitch(value: _currency, onChanged: _busy ? null : (c) => setState(() => _currency = c)),
             const SizedBox(height: AppDimens.space4),
             for (final b in bundles) ...[
               BundleTile(
@@ -522,7 +540,7 @@ class _BuyPointsScreenState extends State<BuyPointsScreen> with _WalletLoader {
                 currency: _currency,
                 large: true,
                 selected: b.id == selected.id,
-                onTap: _phase == null ? () => setState(() => _selected = b) : null,
+                onTap: _busy ? null : () => setState(() => _selected = b),
               ),
               const SizedBox(height: AppDimens.space3),
             ],
@@ -533,26 +551,22 @@ class _BuyPointsScreenState extends State<BuyPointsScreen> with _WalletLoader {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text('Paystack · card or transfer', style: AppTextStyles.heading()),
+                  Text('Paystack · card, transfer or USSD', style: AppTextStyles.heading()),
                   const SizedBox(height: 4),
-                  Text(_currency == 'USD' ? 'Secure checkout in US dollars' : 'Secure checkout in Naira',
+                  Text(
+                      'Secure checkout in ${_currency == 'USD' ? 'US dollars' : 'Naira'}, without leaving the app',
                       style: AppTextStyles.secondary()),
                 ],
               ),
             ),
             const SizedBox(height: AppDimens.space5),
-            if (_phase == 'paying') ...[
-              Text('Finish paying on the Paystack page.', style: AppTextStyles.secondary()),
-              const SizedBox(height: AppDimens.space2),
-              BigSecondaryButton(label: "I've finished paying", onPressed: () => _flow?.checkNow()),
-            ] else
-              BigPrimaryButton(
-                label: _phase == 'confirming'
-                    ? 'Confirming your payment…'
-                    : 'Pay ${formatMoney(price, _currency)} for ${formatCount(selected.points)} Points',
-                busy: _phase != null,
-                onPressed: () => _pay(selected),
-              ),
+            BigPrimaryButton(
+              label: _phase == PayPhase.confirming
+                  ? 'Confirming your payment…'
+                  : 'Pay ${formatMoney(price, _currency)} for ${formatCount(selected.points)} Points',
+              busy: _busy,
+              onPressed: () => _pay(selected),
+            ),
             const SizedBox(height: AppDimens.space4),
             Center(child: Text('You will get a receipt by email.', style: AppTextStyles.secondary())),
           ],

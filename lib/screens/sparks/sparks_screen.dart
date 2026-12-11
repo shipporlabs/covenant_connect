@@ -1,25 +1,17 @@
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
-import '../../config/app_config.dart';
 import '../../models/spark.dart';
 import '../../repositories/sparks_repository.dart';
 import '../../services/backend_error.dart';
 import '../../theme/app_colors.dart';
 import '../../theme/app_dimens.dart';
 import '../../theme/app_text_styles.dart';
-import '../../widgets/app_card.dart';
-import '../../widgets/remote_image.dart';
-import '../../widgets/screen_header.dart';
+import '../../widgets/screen_kit.dart';
+import '../../widgets/top_up_sheet.dart' show CurrencySwitch;
 
-/// `spark_type` has no fixed enum in the real schema (free text,
-/// default `'gift'`) — these are the values seen in the guide's example
-/// rows plus reasonable guesses, not a confirmed list.
-const _categories = ['All', 'Gift', 'Counselling', 'Photography'];
-
-/// Matches the "Sparks" marketplace design: search, category pills, a
-/// 2-column grid of purchasable gifts/services, and a "Your orders"
-/// summary card. Reached from the Community hub's "Sparks" tile
-/// (/community/sparks), replacing the earlier ComingSoonScreen there.
+/// Covenant Sparks shop — mobile API v4.0 §2. "All Sparks" then the six
+/// categories (empty ones greyed), product cards in shop order, prices in
+/// the member's currency (Naira by default). Reloads every time it opens.
 class SparksScreen extends StatefulWidget {
   const SparksScreen({super.key});
 
@@ -29,11 +21,11 @@ class SparksScreen extends StatefulWidget {
 
 class _SparksScreenState extends State<SparksScreen> {
   final _repository = SparksRepository();
-  String _category = 'All';
-  String _query = '';
-  List<Spark> _sparks = [];
-  int _orderCount = 0;
+  SparkShop? _shop;
+  String _category = 'all';
+  String _currency = 'NGN';
   bool _loading = true;
+  String? _error;
 
   @override
   void initState() {
@@ -42,168 +34,202 @@ class _SparksScreenState extends State<SparksScreen> {
   }
 
   Future<void> _load() async {
-    setState(() => _loading = true);
+    setState(() {
+      _loading = _shop == null;
+      _error = null;
+    });
     try {
-      final sparks = await _repository.fetchAll(category: _category);
-      final orders = await _repository.myOrders();
-      if (mounted) {
-        setState(() {
-          _sparks = sparks;
-          _orderCount = orders.length;
-        });
-      }
+      final shop = await _repository.shop();
+      if (mounted) setState(() => _shop = shop);
     } catch (error) {
-      if (mounted) BackendError.showSnackBar(context, error);
+      if (mounted) setState(() => _error = BackendError.messageFor(error));
     } finally {
       if (mounted) setState(() => _loading = false);
     }
   }
 
-  Future<void> _selectCategory(String category) async {
-    setState(() => _category = category);
-    await _load();
-  }
-
-  List<Spark> get _visible {
-    if (_query.isEmpty) return _sparks;
-    final q = _query.toLowerCase();
-    return _sparks.where((s) => s.title.toLowerCase().contains(q)).toList();
+  Future<void> _open(String path, {Object? extra}) async {
+    await context.push(path, extra: extra);
+    if (mounted) _load();
   }
 
   @override
   Widget build(BuildContext context) {
-    final sparks = _visible;
+    final shop = _shop;
     return Scaffold(
       backgroundColor: AppColors.inkDeep,
       body: SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: AppDimens.pageMargin),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+        child: Column(
+          children: [
+            TitleBar(title: 'Covenant Sparks', onBack: () => context.pop()),
+            Expanded(
+              child: _loading
+                  ? const Center(child: CircularProgressIndicator(color: AppColors.lime))
+                  : shop == null
+                      ? Center(
+                          child: TextButton(
+                            onPressed: _load,
+                            child: Text(_error ?? "Couldn't load Sparks. Tap to retry.",
+                                style: AppTextStyles.secondary(color: AppColors.lime), textAlign: TextAlign.center),
+                          ),
+                        )
+                      : RefreshIndicator(color: AppColors.lime, onRefresh: _load, child: _body(shop)),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _body(SparkShop shop) {
+    final products = _category == 'all' ? shop.products : shop.products.where((p) => p.type == _category).toList();
+    final matches = shop.categories.where((c) => c.id == _category);
+    final category = matches.isEmpty ? null : matches.first;
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(AppDimens.pageMargin, AppDimens.space2, AppDimens.pageMargin, AppDimens.space8),
+      children: [
+        Text('Gifts, dates and guidance you can send to a connection — or keep.', style: AppTextStyles.body(color: AppColors.muted)),
+        const SizedBox(height: AppDimens.space4),
+        GestureDetector(
+          onTap: () => _open('/community/sparks/orders'),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+            decoration: BoxDecoration(color: kFieldFill, border: Border.all(color: AppColors.cream.withOpacity(0.15))),
+            child: Row(
+              children: [
+                const Icon(Icons.receipt_long_outlined, color: AppColors.lime),
+                const SizedBox(width: 12),
+                Expanded(child: Text('My Sparks — sent and received', style: AppTextStyles.bodyBold())),
+                const Icon(Icons.chevron_right, color: AppColors.muted),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: AppDimens.space4),
+        SizedBox(
+          height: 44,
+          child: ListView(
+            scrollDirection: Axis.horizontal,
             children: [
-              const SizedBox(height: AppDimens.space3),
-              const ScreenHeader(title: 'Sparks', subtitle: 'Send a gift or a service, with love'),
-              const SizedBox(height: AppDimens.space4),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: AppDimens.space3),
-                decoration: BoxDecoration(
-                  color: AppColors.cardFillDark,
-                  borderRadius: BorderRadius.circular(AppDimens.radiusCard),
-                  border: Border.all(color: AppColors.cardBorderDark, width: AppDimens.borderWidth),
+              Padding(
+                padding: const EdgeInsets.only(right: 8),
+                child: SquareChip(label: 'All Sparks', selected: _category == 'all', onTap: () => setState(() => _category = 'all')),
+              ),
+              for (final c in shop.categories)
+                Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: Opacity(
+                    opacity: c.count == 0 ? 0.4 : 1,
+                    child: SquareChip(
+                      label: '${c.emoji == null ? '' : '${c.emoji} '}${c.label}',
+                      selected: _category == c.id,
+                      onTap: () {
+                        if (c.count > 0) setState(() => _category = c.id);
+                      },
+                    ),
+                  ),
                 ),
-                child: Row(
+            ],
+          ),
+        ),
+        const SizedBox(height: AppDimens.space3),
+        CurrencySwitch(value: _currency, onChanged: (c) => setState(() => _currency = c)),
+        if (category?.blurb != null) ...[
+          const SizedBox(height: AppDimens.space3),
+          Text(category!.blurb!, style: AppTextStyles.secondary()),
+        ],
+        const SizedBox(height: AppDimens.space4),
+        if (shop.products.isEmpty)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: AppDimens.space8),
+            child: Text(
+              'No Sparks live yet — our vendor partners are being onboarded. Check back shortly.',
+              style: AppTextStyles.body(color: AppColors.muted),
+              textAlign: TextAlign.center,
+            ),
+          )
+        else if (products.isEmpty)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: AppDimens.space8),
+            child: Text('Nothing in this category yet.', style: AppTextStyles.secondary(), textAlign: TextAlign.center),
+          )
+        else
+          for (final p in products) ...[
+            SparkProductCard(product: p, currency: _currency, onTap: () => _open('/community/sparks/${p.id}', extra: p)),
+            const SizedBox(height: AppDimens.space3),
+          ],
+      ],
+    );
+  }
+}
+
+/// Picture (or emoji tile), title, vendor, ready line and price.
+class SparkProductCard extends StatelessWidget {
+  const SparkProductCard({super.key, required this.product, required this.currency, required this.onTap});
+  final SparkProduct product;
+  final String currency;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = product;
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        decoration: BoxDecoration(color: kFieldFill, border: Border.all(color: AppColors.cream.withOpacity(0.15))),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            SizedBox(width: 112, height: 120, child: SparkPicture(imageUrl: p.imageUrl, emoji: p.emoji)),
+            Expanded(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Icon(Icons.search, size: 18, color: AppColors.muted),
-                    const SizedBox(width: AppDimens.space2),
-                    Expanded(
-                      child: TextField(
-                        style: AppTextStyles.body(),
-                        onChanged: (v) => setState(() => _query = v),
-                        decoration: InputDecoration(
-                          hintText: 'Search gifts and services',
-                          hintStyle: AppTextStyles.secondary(),
-                          border: InputBorder.none,
-                          isDense: true,
+                    Text(p.typeLabel.toUpperCase(), style: AppTextStyles.label(color: AppColors.lime).copyWith(fontSize: 10)),
+                    const SizedBox(height: 4),
+                    Text(p.title, style: AppTextStyles.heading(), maxLines: 2, overflow: TextOverflow.ellipsis),
+                    if (p.vendorName != null) ...[
+                      const SizedBox(height: 2),
+                      Text(p.vendorName!, style: AppTextStyles.secondary(), maxLines: 1, overflow: TextOverflow.ellipsis),
+                    ],
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(p.readyLabel ?? '', style: AppTextStyles.secondary(), maxLines: 1, overflow: TextOverflow.ellipsis),
                         ),
-                      ),
+                        Text(p.priceLabel(currency), style: AppTextStyles.bodyBold(color: AppColors.cream)),
+                      ],
                     ),
                   ],
                 ),
               ),
-              const SizedBox(height: AppDimens.space3),
-              InkWell(
-                onTap: () => context.push('/community/sparks/orders'),
-                child: Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(AppDimens.space3),
-                  decoration: BoxDecoration(
-                    color: AppColors.cardFillActive,
-                    borderRadius: BorderRadius.circular(AppDimens.radiusCard),
-                    border: Border.all(color: AppColors.lime.withOpacity(0.4), width: AppDimens.borderWidth),
-                  ),
-                  child: Row(
-                    children: [
-                      const Icon(Icons.receipt_long_outlined, color: AppColors.lime, size: 20),
-                      const SizedBox(width: AppDimens.space3),
-                      Expanded(child: Text('Your orders', style: AppTextStyles.bodyBold())),
-                      Text('$_orderCount', style: AppTextStyles.label(color: AppColors.lime)),
-                      const SizedBox(width: 4),
-                      const Icon(Icons.chevron_right, color: AppColors.lime, size: 18),
-                    ],
-                  ),
-                ),
-              ),
-              const SizedBox(height: AppDimens.space3),
-              SizedBox(
-                height: 34,
-                child: ListView.separated(
-                  scrollDirection: Axis.horizontal,
-                  itemCount: _categories.length,
-                  separatorBuilder: (_, __) => const SizedBox(width: AppDimens.space2),
-                  itemBuilder: (context, i) {
-                    final c = _categories[i];
-                    return GestureDetector(
-                      onTap: () => _selectCategory(c),
-                      child: AppPill(label: c, filled: c == _category),
-                    );
-                  },
-                ),
-              ),
-              const SizedBox(height: AppDimens.space4),
-              Expanded(
-                child: _loading
-                    ? const Center(child: CircularProgressIndicator(color: AppColors.lime))
-                    : sparks.isEmpty
-                        ? Center(child: Text('Nothing here yet.', style: AppTextStyles.secondary()))
-                        : RefreshIndicator(
-                            onRefresh: _load,
-                            color: AppColors.lime,
-                            child: GridView.builder(
-                              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                                crossAxisCount: 2,
-                                mainAxisSpacing: AppDimens.space3,
-                                crossAxisSpacing: AppDimens.space3,
-                                childAspectRatio: 0.74,
-                              ),
-                              itemCount: sparks.length,
-                              itemBuilder: (context, i) {
-                                final spark = sparks[i];
-                                return AppCard(
-                                  padding: EdgeInsets.zero,
-                                  onTap: () => context.push('/community/sparks/${spark.id}'),
-                                  child: Column(
-                                    crossAxisAlignment: CrossAxisAlignment.start,
-                                    children: [
-                                      ClipRRect(
-                                        borderRadius: const BorderRadius.vertical(top: Radius.circular(AppDimens.radiusCard)),
-                                        child: SizedBox(
-                                          height: 100,
-                                          width: double.infinity,
-                                          child: RemoteImage(url: spark.imageUrl, bucket: AppConfig.bucketSparkImages, seed: i),
-                                        ),
-                                      ),
-                                      Padding(
-                                        padding: const EdgeInsets.all(AppDimens.space3),
-                                        child: Column(
-                                          crossAxisAlignment: CrossAxisAlignment.start,
-                                          children: [
-                                            Text(spark.title, style: AppTextStyles.bodyBold().copyWith(fontSize: 13), maxLines: 2, overflow: TextOverflow.ellipsis),
-                                            const SizedBox(height: 4),
-                                            Text(spark.priceLabel, style: AppTextStyles.label(color: AppColors.lime)),
-                                          ],
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                );
-                              },
-                            ),
-                          ),
-              ),
-            ],
-          ),
+            ),
+          ],
         ),
       ),
     );
+  }
+}
+
+/// The product picture, or its emoji on a plain tile when there's none.
+class SparkPicture extends StatelessWidget {
+  const SparkPicture({super.key, this.imageUrl, this.emoji, this.emojiSize = 40});
+  final String? imageUrl;
+  final String? emoji;
+  final double emojiSize;
+
+  @override
+  Widget build(BuildContext context) {
+    final tile = Container(
+      color: kTintFill,
+      alignment: Alignment.center,
+      child: Text(emoji ?? '✨', style: TextStyle(fontSize: emojiSize)),
+    );
+    final url = imageUrl;
+    if (url == null) return tile;
+    return Image.network(url, fit: BoxFit.cover, errorBuilder: (_, __, ___) => tile);
   }
 }

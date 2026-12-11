@@ -41,7 +41,8 @@ import '../screens/sound/now_playing_screen.dart';
 import '../screens/sparks/sparks_screen.dart';
 import '../screens/sparks/spark_detail_screen.dart';
 import '../screens/sparks/send_spark_screen.dart';
-import '../screens/sparks/spark_sent_screen.dart';
+import '../screens/sparks/spark_order_screen.dart';
+import '../models/spark.dart';
 import '../screens/sparks/spark_orders_screen.dart';
 import '../screens/notifications/notifications_screen.dart';
 import '../screens/profile/profile_home_screen.dart';
@@ -280,22 +281,36 @@ final GoRouter appRouter = GoRouter(
                   ],
                 ),
                 GoRoute(path: 'daily-wisdom', builder: (context, state) => const DailyWisdomScreen()),
+                // Covenant Sparks — mobile API v4.0, paid in the app (v4.1).
                 GoRoute(
                   path: 'sparks',
                   builder: (context, state) => const SparksScreen(),
                   routes: [
-                    GoRoute(path: 'orders', builder: (context, state) => const SparkOrdersScreen()),
                     GoRoute(
-                      path: 'sent/:orderId',
-                      builder: (context, state) => SparkSentScreen(orderId: state.pathParameters['orderId']!),
+                      path: 'orders',
+                      builder: (context, state) => const SparkOrdersScreen(),
+                      routes: [
+                        GoRoute(
+                          path: ':orderId',
+                          builder: (context, state) => SparkOrderScreen(orderId: state.pathParameters['orderId']!),
+                        ),
+                      ],
                     ),
                     GoRoute(
                       path: ':id',
-                      builder: (context, state) => SparkDetailScreen(sparkId: state.pathParameters['id']!),
+                      builder: (context, state) => SparkDetailScreen(
+                        sparkId: state.pathParameters['id']!,
+                        initial: state.extra is SparkProduct ? state.extra as SparkProduct : null,
+                      ),
                       routes: [
                         GoRoute(
                           path: 'send',
-                          builder: (context, state) => SendSparkScreen(sparkId: state.pathParameters['id']!),
+                          builder: (context, state) {
+                            final extra = state.extra;
+                            return extra is (SparkProduct, List<SparkRecipient>)
+                                ? SendSparkScreen(sparkId: state.pathParameters['id']!, product: extra.$1, recipients: extra.$2)
+                                : SendSparkScreen(sparkId: state.pathParameters['id']!);
+                          },
                         ),
                       ],
                     ),

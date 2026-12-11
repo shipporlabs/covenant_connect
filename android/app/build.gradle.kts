@@ -6,7 +6,8 @@ plugins {
 
 android {
     namespace = "com.example.covenant_connect"
-    compileSdk = flutter.compileSdkVersion
+    // v4.1: Paystack sheet needs compile SDK 34+.
+    compileSdk = maxOf(flutter.compileSdkVersion, 35)
     ndkVersion = flutter.ndkVersion
 
     compileOptions {
