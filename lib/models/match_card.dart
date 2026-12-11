@@ -21,6 +21,7 @@ class MatchCard {
     this.initial,
     this.membershipTier,
     this.isVerified = false,
+    this.quote,
   });
 
   final String id;
@@ -45,6 +46,9 @@ class MatchCard {
   final String? membershipTier;
   final bool isVerified;
 
+  /// v3.6: the member's quote, shown on the match card.
+  final String? quote;
+
   /// The initial to show on a tile without a photo, or on a locked card.
   String get displayInitial {
     if ((initial ?? '').isNotEmpty) return initial!;
@@ -61,10 +65,16 @@ class MatchCard {
         denomination: map['denomination'] as String?,
         photoUrl: map['photo_url'] as String?,
         percent: (map['percent'] as num?)?.round(),
-        reasons: (map['reasons'] as List?)?.map((e) => e.toString()).toList() ?? const [],
+        // v3.6: each reason is `{ text }`; a plain string is accepted too.
+        reasons: (map['reasons'] as List?)
+                ?.map((e) => (e is Map ? (e['text'] ?? '') : e).toString())
+                .where((e) => e.trim().isNotEmpty)
+                .toList() ??
+            const [],
         initial: map['initial'] as String?,
         membershipTier: map['membership_tier'] as String?,
         isVerified: map['is_verified'] as bool? ?? false,
+        quote: map['quote'] as String?,
       );
 }
 

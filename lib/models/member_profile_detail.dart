@@ -26,6 +26,7 @@ class MemberProfileDetail {
     this.phoneExchange,
     this.sharedPhone,
     this.percent,
+    this.sharedList = const [],
   });
 
   final Profile profile;
@@ -37,6 +38,11 @@ class MemberProfileDetail {
   final List<GalleryPhoto> media;
 
   final Map<String, dynamic> sharedAnswers;
+
+  /// v3.6: `shared_answers` is a list of short labels for the "You both
+  /// share" chips (show up to 8). When an older server sends a map, its
+  /// values are flattened into this list.
+  final List<String> sharedList;
 
   /// True when the viewed profile is the signed-in member's own.
   final bool isMe;
@@ -130,6 +136,22 @@ class MemberProfileDetail {
 
     final sharedAnswersRaw = map['shared_answers'];
     final sharedAnswers = sharedAnswersRaw is Map ? sharedAnswersRaw : null;
+    final sharedList = <String>[];
+    if (sharedAnswersRaw is List) {
+      for (final e in sharedAnswersRaw) {
+        final t = (e is Map ? (e['text'] ?? e['label'] ?? '') : e).toString().trim();
+        if (t.isNotEmpty) sharedList.add(t);
+      }
+    } else if (sharedAnswers != null) {
+      sharedAnswers.forEach((k, v) {
+        if (k == 'percent' || k == 'children') return;
+        if (v is List) {
+          sharedList.addAll(v.map((e) => e.toString()).where((e) => e.trim().isNotEmpty));
+        } else if (v is String && v.trim().isNotEmpty) {
+          sharedList.add(v.trim());
+        }
+      });
+    }
 
     final phoneExchangeRaw = map['phone_exchange'];
     final phoneExchange = phoneExchangeRaw is Map ? phoneExchangeRaw : null;
@@ -149,7 +171,8 @@ class MemberProfileDetail {
       contactUnlocked: map['contact_unlocked'] as bool? ?? false,
       phoneUnlocked: map['phone_unlocked'] as bool? ?? false,
       phoneExchange: phoneExchange != null ? Map<String, dynamic>.from(phoneExchange) : null,
-      sharedPhone: _readPhone(map['shared_phone']),
+      sharedPhone: _readPhone(map['shared_phone']) ?? _readPhone(profileMap['shared_phone']),
+      sharedList: sharedList,
       percent: (map['percent'] as num?)?.round() ??
           (sharedAnswers != null ? (sharedAnswers['percent'] as num?)?.round() : null),
     );

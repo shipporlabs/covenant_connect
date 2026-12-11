@@ -58,6 +58,21 @@ dependencies:
   # file through supabase_flutter).
   url_launcher: ^6.3.0
 
+  # MD5 of the profile id for saved_matches.candidate_key (v3.6 §4.3).
+  # Already in the lock file through other packages.
+  crypto: ^3.0.3
+
+  # Chat voice notes (v3.8 §4): record AAC .m4a, play signed links.
+  record: ^6.0.0
+  audioplayers: ^6.1.0
+  path_provider: ^2.1.4
+
+  # In-app payments (v4.1): Paystack's own card sheet (beta — `any` lets
+  # pub pick the current release; pubspec.lock then pins it) and an
+  # in-app WebView for "Pay another way" (transfer, USSD, bank).
+  paystack_flutter_sdk: any
+  webview_flutter: ^4.10.0
+
 dev_dependencies:
   flutter_test:
     sdk: flutter

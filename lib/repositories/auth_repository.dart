@@ -1,5 +1,6 @@
 import 'package:google_sign_in/google_sign_in.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'home_repository.dart';
 
 /// Wraps every auth action described in §1 of the integration guide.
 ///
@@ -118,6 +119,7 @@ class AuthRepository {
 
   Future<void> signOut() async {
     await _auth.signOut(scope: SignOutScope.local);
+    HomeRepository.clearCache();
     await _googleSignIn.signOut();
   }
 

@@ -54,10 +54,21 @@ class HomeRepository {
   Future<HomeData> fetchHome() async {
     try {
       final result = await _api.get('/api/public/mobile/home');
-      return HomeData.fromMap(result);
+      final home = HomeData.fromMap(result);
+      _cached = home;
+      return home;
     } on PublicEndpointNotExposedException {
       // 404 `no_profile` arrives as a plain 404 through PublicApiClient.
       throw const HomeNoProfileException();
     }
   }
+
+  static HomeData? _cached;
+
+  /// v3.6 §1: "<my profile id> is me.id from GET /home. It is not the
+  /// sign-in user id." Cached after the first call this session.
+  Future<HomeData> me() async => _cached ?? await fetchHome();
+
+  /// Forget the cached member (call on sign-out).
+  static void clearCache() => _cached = null;
 }

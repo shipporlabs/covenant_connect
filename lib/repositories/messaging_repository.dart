@@ -1,4 +1,7 @@
+import 'dart:typed_data';
+import 'package:http/http.dart' as http;
 import 'package:supabase_flutter/supabase_flutter.dart';
+import '../models/chat_media.dart';
 import '../models/chat_message.dart';
 import '../models/conversation.dart';
 import '../services/public_api_client.dart';
@@ -54,15 +57,106 @@ class MessagingRepository {
     required String body,
     MessageAttachmentInput? attachment,
   }) async {
+    return (await sendMessageWithMedia(to: to, body: body, attachment: attachment)).message;
+  }
+
+  /// Same as [sendMessage], also returning the updated `chat_media`
+  /// allowance (v3.8 §4.3) when the message carried an attachment.
+  /// A `media_limit` refusal is thrown as [ChatMediaException].
+  Future<({ChatMessage message, ChatMedia? chatMedia})> sendMessageWithMedia({
+    required String to,
+    required String body,
+    MessageAttachmentInput? attachment,
+  }) async {
     if (PhoneNumberFilter.containsLikelyPhoneNumber(body)) {
       throw PhoneNumberBlockedException();
     }
-    final result = await _api.post('/api/public/mobile/messages', {
-      'to': to,
-      'body': body,
-      if (attachment != null) 'attachment': attachment.toMap(),
-    });
-    return ChatMessage.fromMap(Map<String, dynamic>.from(result['message'] as Map));
+    try {
+      final result = await _api.post('/api/public/mobile/messages', {
+        'to': to,
+        'body': body,
+        if (attachment != null) 'attachment': attachment.toMap(),
+      });
+      return (
+        message: ChatMessage.fromMap(Map<String, dynamic>.from(result['message'] as Map)),
+        chatMedia: ChatMedia.fromMap(result['chat_media']),
+      );
+    } on PublicApiException catch (e) {
+      throw ChatMediaException.from(e) ?? e;
+    }
+  }
+
+  /// v3.8 §4.1 `POST /chat-upload { kind: photo|voice, ext }` — a signed
+  /// upload link into `chat-attachments`. Refuses up front with
+  /// [ChatMediaException] when the plan limit is reached or the type
+  /// isn't allowed.
+  Future<ChatUploadTicket> requestUpload({required String kind, required String ext}) async {
+    try {
+      final result = await _api.post('/api/public/mobile/chat-upload', {'kind': kind, 'ext': ext});
+      return ChatUploadTicket.fromMap(result);
+    } on PublicApiException catch (e) {
+      throw ChatMediaException.from(e) ?? e;
+    }
+  }
+
+  /// v3.8 §4.2 — a plain PUT of the file to `upload_url`, always with
+  /// the real content type (a file without one is refused when sent).
+  Future<void> uploadFile(
+    ChatUploadTicket ticket,
+    Uint8List bytes,
+    String contentType, {
+    void Function(double progress)? onProgress,
+  }) async {
+    final request = http.StreamedRequest('PUT', Uri.parse(ticket.uploadUrl))
+      ..headers['Content-Type'] = contentType
+      ..contentLength = bytes.length;
+    final responseFuture = request.send();
+    const chunk = 64 * 1024;
+    for (var offset = 0; offset < bytes.length; offset += chunk) {
+      final end = (offset + chunk < bytes.length) ? offset + chunk : bytes.length;
+      request.sink.add(bytes.sublist(offset, end));
+      onProgress?.call(end / bytes.length * 0.95);
+      await Future<void>.delayed(Duration.zero);
+    }
+    await request.sink.close();
+    final response = await responseFuture;
+    final body = await response.stream.bytesToString();
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      throw PublicApiException(response.statusCode, body,
+          message: "That file couldn't be uploaded (${response.statusCode}). Please try again.");
+    }
+    onProgress?.call(1);
+  }
+
+  /// Ask for a link, upload, then send — the three steps of v3.8 §4.
+  Future<({ChatMessage message, ChatMedia? chatMedia, ChatMedia? uploadMedia})> sendAttachment({
+    required String to,
+    required String kind,
+    required String ext,
+    required String contentType,
+    required Uint8List bytes,
+    String caption = '',
+    int? durationSeconds,
+    void Function(double progress)? onProgress,
+  }) async {
+    // Check the caption before spending an upload on it.
+    if (caption.isNotEmpty && PhoneNumberFilter.containsLikelyPhoneNumber(caption)) {
+      throw PhoneNumberBlockedException();
+    }
+    final ticket = await requestUpload(kind: kind, ext: ext);
+    await uploadFile(ticket, bytes, contentType, onProgress: onProgress);
+    final sent = await sendMessageWithMedia(
+      to: to,
+      body: caption,
+      attachment: MessageAttachmentInput(
+        kind: kind,
+        storagePath: ticket.path,
+        mimeType: contentType,
+        sizeBytes: bytes.length,
+        durationSeconds: durationSeconds,
+      ),
+    );
+    return (message: sent.message, chatMedia: sent.chatMedia, uploadMedia: ticket.chatMedia);
   }
 
   /// `POST /message-react` — sending the same emoji again removes it;
@@ -132,19 +226,73 @@ class MessageAttachmentInput {
     required this.storagePath,
     required this.mimeType,
     required this.sizeBytes,
+    this.durationSeconds,
   });
 
   final String kind;
   final String storagePath;
   final String mimeType;
+
+  /// Ignored by the server since v3.8 (it reads the stored size).
   final int sizeBytes;
+
+  /// Voice notes: required in practice, 60 or less.
+  final int? durationSeconds;
 
   Map<String, dynamic> toMap() => {
         'kind': kind,
         'storage_path': storagePath,
         'mime_type': mimeType,
         'size_bytes': sizeBytes,
+        if (durationSeconds != null) 'duration_seconds': durationSeconds,
       };
+}
+
+/// v3.8 §4.1 success body.
+class ChatUploadTicket {
+  ChatUploadTicket({required this.bucket, required this.path, required this.uploadUrl, this.token, this.chatMedia});
+
+  final String bucket;
+  final String path;
+  final String uploadUrl;
+  final String? token;
+  final ChatMedia? chatMedia;
+
+  factory ChatUploadTicket.fromMap(Map<String, dynamic> map) => ChatUploadTicket(
+        bucket: (map['bucket'] ?? 'chat-attachments').toString(),
+        path: (map['path'] ?? '').toString(),
+        uploadUrl: (map['upload_url'] ?? '').toString(),
+        token: map['token']?.toString(),
+        chatMedia: ChatMedia.fromMap(map['chat_media']),
+      );
+}
+
+/// A photo or voice note refused by the server (v3.8 §4): `media_limit`
+/// with `code` daily / monthly / storage / too_large / too_long / type /
+/// missing, or `unsupported_type`. [message] is the server's sentence —
+/// show it as is. No message was created, so the member can retry.
+class ChatMediaException implements Exception {
+  ChatMediaException({required this.code, required this.message, this.chatMedia});
+
+  final String code;
+  final String message;
+  final ChatMedia? chatMedia;
+
+  /// daily / monthly / storage: the plan allowance is used up (screen 28).
+  bool get isLimit => code == 'daily' || code == 'monthly' || code == 'storage';
+
+  static ChatMediaException? from(PublicApiException e) {
+    final err = e.errorCode ?? '';
+    if (err != 'media_limit' && err != 'unsupported_type') return null;
+    return ChatMediaException(
+      code: e.code ?? (err == 'unsupported_type' ? 'type' : 'daily'),
+      message: e.message ?? "That file can't be sent.",
+      chatMedia: ChatMedia.fromMap(e.data?['chat_media']),
+    );
+  }
+
+  @override
+  String toString() => message;
 }
 
 class PhoneNumberBlockedException implements Exception {

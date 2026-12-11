@@ -19,6 +19,7 @@ import '../screens/events/event_detail_screen.dart';
 import '../screens/events/event_confirmed_screen.dart';
 import '../screens/browse/browse_screen.dart';
 import '../screens/matches/matches_screen.dart';
+import '../screens/profile/warm_intro_screen.dart';
 import '../screens/settings/photos_screen.dart';
 import '../screens/profile/member_profile_screen.dart';
 import '../screens/chat/chat_list_screen.dart';
@@ -30,13 +31,18 @@ import '../models/love_story.dart';
 import '../repositories/messaging_repository.dart';
 import '../screens/community/love_story_detail_screen.dart';
 import '../screens/community/ask_learn_screen.dart';
+import '../screens/community/ask_question_screen.dart';
+import '../screens/community/share_story_screen.dart';
+import '../screens/points/points_screens.dart';
+import '../models/points.dart';
 import '../screens/community/daily_wisdom_screen.dart';
 import '../screens/sound/sound_detail_screen.dart';
 import '../screens/sound/now_playing_screen.dart';
 import '../screens/sparks/sparks_screen.dart';
 import '../screens/sparks/spark_detail_screen.dart';
 import '../screens/sparks/send_spark_screen.dart';
-import '../screens/sparks/spark_sent_screen.dart';
+import '../screens/sparks/spark_order_screen.dart';
+import '../models/spark.dart';
 import '../screens/sparks/spark_orders_screen.dart';
 import '../screens/notifications/notifications_screen.dart';
 import '../screens/profile/profile_home_screen.dart';
@@ -178,7 +184,7 @@ final GoRouter appRouter = GoRouter(
               // v3.4: the Matches tab is the tier-based `GET /matches`
               // deck; "Browse everyone" (`GET /members`) sits under it.
               path: '/matches',
-              builder: (context, state) => const MatchesScreen(),
+              builder: (context, state) => MatchesScreen(browse: state.uri.queryParameters['view'] == 'browse'),
               routes: [
                 GoRoute(path: 'browse', builder: (context, state) => const BrowseScreen()),
                 GoRoute(
@@ -209,6 +215,14 @@ final GoRouter appRouter = GoRouter(
                   path: 'love-stories',
                   builder: (context, state) => const LoveStoriesScreen(),
                   routes: [
+                    // Screens 41–42 (before ':id' so "share" isn't read as an id).
+                    GoRoute(
+                      path: 'share',
+                      builder: (context, state) => const ShareStoryScreen(),
+                      routes: [
+                        GoRoute(path: 'received', builder: (context, state) => const StoryReceivedScreen()),
+                      ],
+                    ),
                     GoRoute(
                       path: ':id',
                       parentNavigatorKey: rootNavigatorKey,
@@ -249,24 +263,54 @@ final GoRouter appRouter = GoRouter(
                     ),
                   ],
                 ),
-                GoRoute(path: 'ask-and-learn', builder: (context, state) => const AskLearnScreen()),
+                GoRoute(
+                  path: 'ask-and-learn',
+                  builder: (context, state) => const AskLearnScreen(),
+                  routes: [
+                    // Screens 43–44.
+                    GoRoute(
+                      path: 'ask',
+                      builder: (context, state) => AskQuestionScreen(initialCategory: state.extra is String ? state.extra as String : null),
+                      routes: [
+                        GoRoute(
+                          path: 'sent',
+                          builder: (context, state) => QuestionSentScreen(anonymous: state.extra != false),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
                 GoRoute(path: 'daily-wisdom', builder: (context, state) => const DailyWisdomScreen()),
+                // Covenant Sparks — mobile API v4.0, paid in the app (v4.1).
                 GoRoute(
                   path: 'sparks',
                   builder: (context, state) => const SparksScreen(),
                   routes: [
-                    GoRoute(path: 'orders', builder: (context, state) => const SparkOrdersScreen()),
                     GoRoute(
-                      path: 'sent/:orderId',
-                      builder: (context, state) => SparkSentScreen(orderId: state.pathParameters['orderId']!),
+                      path: 'orders',
+                      builder: (context, state) => const SparkOrdersScreen(),
+                      routes: [
+                        GoRoute(
+                          path: ':orderId',
+                          builder: (context, state) => SparkOrderScreen(orderId: state.pathParameters['orderId']!),
+                        ),
+                      ],
                     ),
                     GoRoute(
                       path: ':id',
-                      builder: (context, state) => SparkDetailScreen(sparkId: state.pathParameters['id']!),
+                      builder: (context, state) => SparkDetailScreen(
+                        sparkId: state.pathParameters['id']!,
+                        initial: state.extra is SparkProduct ? state.extra as SparkProduct : null,
+                      ),
                       routes: [
                         GoRoute(
                           path: 'send',
-                          builder: (context, state) => SendSparkScreen(sparkId: state.pathParameters['id']!),
+                          builder: (context, state) {
+                            final extra = state.extra;
+                            return extra is (SparkProduct, List<SparkRecipient>)
+                                ? SendSparkScreen(sparkId: state.pathParameters['id']!, product: extra.$1, recipients: extra.$2)
+                                : SendSparkScreen(sparkId: state.pathParameters['id']!);
+                          },
                         ),
                       ],
                     ),
@@ -283,6 +327,23 @@ final GoRouter appRouter = GoRouter(
               builder: (context, state) => const ProfileHomeScreen(),
               routes: [
                 GoRoute(path: 'membership', builder: (context, state) => const MembershipScreen()),
+                // Covenant Points, screens 56–61.
+                GoRoute(
+                  path: 'points',
+                  builder: (context, state) => const PointsWalletScreen(),
+                  routes: [
+                    GoRoute(path: 'buy', builder: (context, state) => const BuyPointsScreen()),
+                    GoRoute(path: 'unlocks', builder: (context, state) => const PointsUnlocksScreen()),
+                    GoRoute(path: 'benefits', builder: (context, state) => const ActiveBenefitsScreen()),
+                    GoRoute(path: 'activity', builder: (context, state) => const PointsActivityScreen()),
+                    GoRoute(
+                      path: 'added',
+                      builder: (context, state) => state.extra is PointsPurchase
+                          ? PointsAddedScreen(purchase: state.extra as PointsPurchase)
+                          : const PointsWalletScreen(),
+                    ),
+                  ],
+                ),
               ],
             ),
           ],
@@ -296,6 +357,16 @@ final GoRouter appRouter = GoRouter(
       path: '/chats/:id',
       parentNavigatorKey: rootNavigatorKey,
       builder: (context, state) => ConversationScreen(otherProfileId: state.pathParameters['id']!),
+    ),
+    // v3.7 screens 15–16. Top-level so the member profile underneath
+    // keeps its own route data (match %).
+    GoRoute(
+      path: '/warm-intro/:id',
+      parentNavigatorKey: rootNavigatorKey,
+      builder: (context, state) => WarmIntroScreen(
+        memberId: state.pathParameters['id']!,
+        args: state.extra is WarmIntroArgs ? state.extra as WarmIntroArgs : null,
+      ),
     ),
     GoRoute(
       path: '/notifications',

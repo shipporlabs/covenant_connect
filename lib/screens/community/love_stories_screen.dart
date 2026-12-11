@@ -43,53 +43,10 @@ class _LoveStoriesScreenState extends State<LoveStoriesScreen> {
     }
   }
 
+  /// Screen 41.
   Future<void> _shareStory() async {
-    final coupleController = TextEditingController();
-    final storyController = TextEditingController();
-    final submitted = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        backgroundColor: AppColors.ink,
-        title: Text('Share your story', style: AppTextStyles.bodyBold()),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(
-              controller: coupleController,
-              style: AppTextStyles.body(),
-              decoration: InputDecoration(hintText: 'Your names', hintStyle: AppTextStyles.secondary()),
-            ),
-            const SizedBox(height: AppDimens.space3),
-            TextField(
-              controller: storyController,
-              style: AppTextStyles.body(),
-              maxLines: 4,
-              decoration: InputDecoration(hintText: 'Tell us how it started...', hintStyle: AppTextStyles.secondary()),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(onPressed: () => context.pop(false), child: const Text('Cancel')),
-          TextButton(
-            onPressed: () => context.pop(true),
-            child: Text('Submit', style: AppTextStyles.bodyBold(color: AppColors.lime)),
-          ),
-        ],
-      ),
-    );
-    final coupleNames = coupleController.text.trim();
-    final story = storyController.text.trim();
-    // The dialog's own "Submit" button didn't validate before popping —
-    // an empty name or story would otherwise go straight into the insert.
-    if (submitted != true || coupleNames.isEmpty || story.isEmpty) return;
-    try {
-      await _repository.submitStory(coupleNames: coupleNames, story: story);
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Thank you — our team will review it.')));
-      }
-    } catch (error) {
-      if (mounted) BackendError.showSnackBar(context, error);
-    }
+    await context.push('/community/love-stories/share');
+    if (mounted) _load();
   }
 
   @override

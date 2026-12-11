@@ -1,8 +1,12 @@
+import 'dart:convert';
 import 'dart:math';
+import 'package:crypto/crypto.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../models/match_card.dart';
 import '../models/members_result.dart';
 import '../services/public_api_client.dart';
+import '../models/intro_exchange.dart';
+import 'home_repository.dart';
 import 'profile_repository.dart';
 
 /// Matching & connections. Every number here (daily matches, Pray &
@@ -28,12 +32,28 @@ import 'profile_repository.dart';
 /// `profile_likes` and `profile_views` all keyed on the wrong columns
 /// (guessed before the real schema was available).
 class SpotlightRepository {
-  SpotlightRepository({ProfileRepository? profileRepository, PublicApiClient? apiClient})
+  SpotlightRepository({ProfileRepository? profileRepository, PublicApiClient? apiClient, HomeRepository? homeRepository})
       : _profileRepository = profileRepository ?? ProfileRepository(),
-        _api = apiClient ?? PublicApiClient();
+        _api = apiClient ?? PublicApiClient(),
+        _home = homeRepository ?? HomeRepository();
 
+  // ignore: unused_field
   final ProfileRepository _profileRepository;
   final PublicApiClient _api;
+  final HomeRepository _home;
+
+  /// v3.6: `me.id` from `GET /home` (not the sign-in id).
+  Future<String> _myProfileId() async => (await _home.me()).me.id;
+
+  /// v3.6 §4.3: saved_matches stores MD5 (lower-case hex) of the profile id.
+  static String candidateKey(String profileId) => md5.convert(utf8.encode(profileId)).toString();
+
+  /// "New set" on the Matches tab (v3.6 §3.1): a fresh seed for today.
+  static void newDailySeed() {
+    _seed = Random().nextDouble();
+    final now = DateTime.now();
+    _seedDay = '${now.year}-${now.month}-${now.day}';
+  }
 
   SupabaseClient get _client => Supabase.instance.client;
 
@@ -131,6 +151,10 @@ class SpotlightRepository {
     return row is Map ? Map<String, dynamic>.from(row) : <String, dynamic>{};
   }
 
+  /// v3.6 §2.2: `{ profile_id, tier, used_today, daily_limit, bonus,
+  /// unlimited }`. `daily_limit` already includes bonus requests.
+  Future<ConnectUsage> fetchConnectUsage() async => ConnectUsage.fromMap(await connectUsage());
+
   /// Confirmed in §5: "`connect_daily_limit(me)` returns just the
   /// limit." — takes **my own** profile id, not a target's.
   Future<Map<String, dynamic>> connectDailyLimit(String myProfileId) async {
@@ -148,12 +172,18 @@ class SpotlightRepository {
   /// server-side, so a failed insert should surface the backend's error
   /// rather than a client guess (§5 "Pray & Connect").
   Future<void> sendConnectionRequest(String targetProfileId) async {
-    final myProfileId = await _profileRepository.myProfile().then((p) => p.id);
-    await _client.from('connection_requests').insert({
-      'requester_id': myProfileId,
-      'addressee_id': targetProfileId,
-      'status': 'pending',
-    });
+    // v3.6 §4.2: requester is me.id from /home, with the standard note.
+    final home = await _home.me();
+    final myName = (home.me.name ?? '').trim();
+    await _client
+        .from('connection_requests')
+        .insert({
+          'requester_id': home.me.id,
+          'addressee_id': targetProfileId,
+          'note': '${myName.isEmpty ? 'A member' : myName} would love to pray and connect with you.',
+        })
+        .select('id')
+        .single();
   }
 
   /// Only the addressee may accept/decline (§4, §13 access rule "Respond
@@ -168,7 +198,7 @@ class SpotlightRepository {
   /// this is what backs the Chats tab's thread list. Returns the raw
   /// rows; ChatListScreen resolves the "other party" profile per row.
   Future<List<Map<String, dynamic>>> myAcceptedConnections() async {
-    final myProfileId = await _profileRepository.myProfile().then((p) => p.id);
+    final myProfileId = await _myProfileId();
     final rows = await _client
         .from('connection_requests')
         .select()
@@ -181,36 +211,127 @@ class SpotlightRepository {
   /// member's behalf instead of a direct Pray & Connect.
   /// `warm_intro_requests` keys the other party as `candidate_profile_id`
   /// per §13, not `target_profile_id`.
-  Future<void> requestWarmIntro(String candidateProfileId, {String? note}) async {
-    final myProfileId = await _profileRepository.myProfile().then((p) => p.id);
-    await _client.from('warm_intro_requests').insert({
-      'requester_profile_id': myProfileId,
-      'candidate_profile_id': candidateProfileId,
-      if (note != null) 'note': note,
-    });
+  /// v3.7 §3.2. Returns the new request. 23505 → [AlreadyRequestedException].
+  Future<WarmIntroRequest> requestWarmIntro(String candidateProfileId, {String? note}) async {
+    final myProfileId = await _myProfileId();
+    final trimmed = note?.trim() ?? '';
+    try {
+      final row = await _client
+          .from('warm_intro_requests')
+          .insert({
+            'requester_profile_id': myProfileId,
+            'candidate_profile_id': candidateProfileId,
+            'note': trimmed.isEmpty ? null : trimmed,
+          })
+          .select('*')
+          .single();
+      return WarmIntroRequest.fromMap(Map<String, dynamic>.from(row));
+    } on PostgrestException catch (e) {
+      if (e.code == '23505') throw const AlreadyRequestedException();
+      rethrow;
+    }
   }
 
-  /// Bookmarks a Spotlight candidate. `saved_matches` (§13) keys on
-  /// `profile_id` (me) + `candidate_key` (text) — there's no target
-  /// profile-id column, so this stores whatever identifier the caller
-  /// has (a `SpotlightCandidate.key`, or a plain profile id when that's
-  /// all that's on hand) in `candidate_key`. Either is a valid opaque
-  /// string for this column; a real profile id just means the saved
-  /// entry can't later be resolved back through
-  /// `spotlight_candidate_details()`, only `profile_details()`.
-  Future<void> saveMatch(String candidateKeyOrProfileId) async {
-    final myProfileId = await _profileRepository.myProfile().then((p) => p.id);
-    await _client.from('saved_matches').insert({
-      'profile_id': myProfileId,
-      'candidate_key': candidateKeyOrProfileId,
-    });
+  /// v3.7 §3.1(a): my latest warm intro request for this member, if any.
+  Future<WarmIntroRequest?> latestWarmIntro(String candidateProfileId) async {
+    final myProfileId = await _myProfileId();
+    final row = await _client
+        .from('warm_intro_requests')
+        .select('*')
+        .eq('requester_profile_id', myProfileId)
+        .eq('candidate_profile_id', candidateProfileId)
+        .order('created_at', ascending: false)
+        .limit(1)
+        .maybeSingle();
+    return row == null ? null : WarmIntroRequest.fromMap(Map<String, dynamic>.from(row));
+  }
+
+  /// True while an open (not closed/declined) request exists.
+  Future<bool> hasWarmIntro(String candidateProfileId) async =>
+      (await latestWarmIntro(candidateProfileId))?.isOpen ?? false;
+
+  // --- Covenant Points (v3.7 §5) ---
+
+  /// `rpc('my_credit_wallet')` → `[{ total, ... }]`.
+  Future<int> myPoints() async {
+    final raw = await _client.rpc('my_credit_wallet');
+    final row = raw is List ? (raw.isNotEmpty ? raw.first : null) : raw;
+    return row is Map ? ((row['total'] as num?)?.toInt() ?? 0) : 0;
+  }
+
+  Future<List<Boost>> myBoosts() async {
+    final raw = await _client.rpc('my_boosts');
+    if (raw is! List) return const [];
+    return raw.whereType<Map>().map((m) => Boost.fromMap(Map<String, dynamic>.from(m))).toList();
+  }
+
+  /// v3.7 §3.3: `buy_boost(_kind: 'intro_priority')` — 100 Points, 14 days.
+  Future<void> buyBoost(String kind) async {
+    await _client.rpc('buy_boost', params: {'_kind': kind});
+  }
+
+  /// v3.7 §2.3: everyone I've sent a request to or received one from,
+  /// keyed by their profile id → status (pending/accepted/declined).
+  Future<Map<String, String>> myConnectionStates() async {
+    final me = await _myProfileId();
+    final rows = await _client
+        .from('connection_requests')
+        .select('addressee_id, requester_id, status')
+        .or('requester_id.eq.$me,addressee_id.eq.$me');
+    final out = <String, String>{};
+    for (final r in (rows as List).whereType<Map>()) {
+      final other = r['requester_id']?.toString() == me ? r['addressee_id']?.toString() : r['requester_id']?.toString();
+      if (other != null) out[other] = (r['status'] ?? 'pending').toString();
+    }
+    return out;
+  }
+
+  /// v3.6 §4.3 Save. A duplicate (23505) counts as already saved.
+  Future<void> saveMatch(String profileId) async {
+    final myProfileId = await _myProfileId();
+    try {
+      await _client.from('saved_matches').insert({'profile_id': myProfileId, 'candidate_key': candidateKey(profileId)});
+    } on PostgrestException catch (e) {
+      if (e.code != '23505') rethrow;
+    }
+  }
+
+  Future<void> unsaveMatch(String profileId) async {
+    final myProfileId = await _myProfileId();
+    await _client.from('saved_matches').delete().eq('profile_id', myProfileId).eq('candidate_key', candidateKey(profileId));
+  }
+
+  /// Keys of everyone I've saved — compare with [candidateKey].
+  Future<Set<String>> savedKeys() async {
+    final myProfileId = await _myProfileId();
+    final rows = await _client.from('saved_matches').select('candidate_key').eq('profile_id', myProfileId);
+    return {for (final r in (rows as List)) (r as Map)['candidate_key'].toString()};
+  }
+
+  // --- Contact Exchange (v3.6 §4.5) ---
+
+  Future<PhoneExchange?> phoneExchangeFor(String partnerId) async =>
+      PhoneExchange.fromRpc(await _client.rpc('phone_exchange_for', params: {'_partner_id': partnerId}));
+
+  Future<void> requestPhoneExchange(String partnerId) async {
+    await _client.rpc('request_phone_exchange', params: {'_partner_id': partnerId});
+  }
+
+  /// Returns "accepted" or "declined".
+  Future<String> respondPhoneExchange(String exchangeId, {required bool accept}) async {
+    final r = await _client.rpc('respond_phone_exchange', params: {'_id': exchangeId, '_accept': accept});
+    return (r ?? (accept ? 'accepted' : 'declined')).toString();
+  }
+
+  Future<void> revokePhoneExchange(String exchangeId) async {
+    await _client.rpc('revoke_phone_exchange', params: {'_id': exchangeId});
   }
 
   /// `profile_likes` keys on `liker_id` / `liked_id` — **profile ids**,
   /// not auth user ids (§13; corrected from an earlier `user_id`
   /// guess that would have inserted the wrong kind of id entirely).
   Future<void> likeProfile(String targetProfileId) async {
-    final myProfileId = await _profileRepository.myProfile().then((p) => p.id);
+    final myProfileId = await _myProfileId();
     await _client.from('profile_likes').insert({'liker_id': myProfileId, 'liked_id': targetProfileId});
   }
 
@@ -222,7 +343,7 @@ class SpotlightRepository {
   /// Fire-and-forget from the member profile screen's initState.
   Future<void> recordProfileView(String targetProfileId) async {
     try {
-      final myProfileId = await _profileRepository.myProfile().then((p) => p.id);
+      final myProfileId = await _myProfileId();
       await _client.from('profile_views').insert({'viewer_id': myProfileId, 'viewed_id': targetProfileId});
     } catch (_) {
       // Best-effort — never let a view-tracking failure surface to the
@@ -262,4 +383,48 @@ class SpotlightRepository {
     });
     return r['blocked'] == true;
   }
+}
+
+/// v3.6 §2.2 Pray & Connect meter.
+class ConnectUsage {
+  const ConnectUsage({this.usedToday = 0, this.dailyLimit = 0, this.unlimited = false, this.tier});
+  final int usedToday;
+  final int dailyLimit;
+  final bool unlimited;
+  final String? tier;
+
+  int get left {
+    final l = dailyLimit - usedToday;
+    return l < 0 ? 0 : l;
+  }
+
+  /// "14 of 20 left" or "Unlimited".
+  String get label => unlimited ? 'Unlimited' : '$left of $dailyLimit left';
+
+  bool get exhausted => !unlimited && dailyLimit > 0 && left == 0;
+
+  factory ConnectUsage.fromMap(Map<String, dynamic> m) {
+    int n(String k) => (m[k] as num?)?.toInt() ?? 0;
+    return ConnectUsage(
+      usedToday: n('used_today'),
+      dailyLimit: n('daily_limit'),
+      unlimited: m['unlimited'] == true,
+      tier: m['tier']?.toString(),
+    );
+  }
+}
+
+/// 23505 on warm_intro_requests.
+class AlreadyRequestedException implements Exception {
+  const AlreadyRequestedException();
+  @override
+  String toString() => 'You already have an open warm intro request for this member.';
+}
+
+/// v3.7 §3.3 / §4.2: the server's "not enough credits" message, in the
+/// app's words.
+String pointsErrorMessage(Object error, String fallback) {
+  final m = error.toString();
+  if (m.contains('enough credits')) return 'You do not have enough Covenant Points. Top up to continue.';
+  return fallback;
 }

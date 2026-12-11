@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:url_launcher/url_launcher.dart';
+import '../../models/spark.dart' show formatSparkMoney, sparkDay;
 import '../../repositories/settings_repository.dart';
 import '../../services/backend_error.dart';
 import '../../theme/app_colors.dart';
@@ -92,12 +93,21 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
                             separatorBuilder: (_, __) => const SizedBox(height: AppDimens.space3),
                             itemBuilder: (context, i) {
                               final invoice = _invoices[i];
-                              final reference = (invoice['reference'] ?? invoice['id'] ?? '').toString();
+                              final reference = (invoice['invoice_number'] ?? invoice['reference'] ?? invoice['id'] ?? '').toString();
                               final label = (invoice['label'] ?? invoice['description'] ?? 'Payment').toString();
-                              final amount = (invoice['amount_label'] ?? invoice['amount'] ?? '').toString();
-                              final date = (invoice['paid_at'] ?? invoice['created_at'] ?? '').toString();
-                              final status = (invoice['status'] ?? 'paid').toString();
-                              return Container(
+                              final minor = invoice['amount_minor'];
+                              final currency = (invoice['currency'] ?? 'NGN').toString();
+                              final amount = minor is num
+                                  ? formatSparkMoney(minor.toInt(), currency)
+                                  : (invoice['amount_label'] ?? invoice['amount'] ?? '').toString();
+                              final issued = DateTime.tryParse((invoice['issued_at'] ?? invoice['paid_at'] ?? invoice['created_at'] ?? '').toString());
+                              final date = issued == null ? '' : sparkDay(issued);
+                              final status = (invoice['status'] ?? '').toString();
+                              // v4.0 §9: a Sparks receipt opens its order.
+                              final sparkOrderId = invoice['kind'] == 'spark' ? invoice['spark_order_id']?.toString() : null;
+                              return GestureDetector(
+                                onTap: sparkOrderId == null ? null : () => context.push('/community/sparks/orders/$sparkOrderId'),
+                                child: Container(
                                 padding: const EdgeInsets.all(AppDimens.space3),
                                 decoration: BoxDecoration(
                                   color: AppColors.cardFillDark,
@@ -129,11 +139,13 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
                                         ),
                                         const SizedBox(height: 4),
                                         if (amount.isNotEmpty) Text(amount, style: AppTextStyles.bodyBold()),
-                                        Text(status, style: AppTextStyles.secondary()),
+                                        if (status.isNotEmpty) Text(status, style: AppTextStyles.secondary()),
+                                        if (sparkOrderId != null) Text('View order', style: AppTextStyles.secondary(color: AppColors.lime)),
                                       ],
                                     ),
                                   ],
                                 ),
+                              ),
                               );
                             },
                           ),

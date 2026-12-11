@@ -1,22 +1,23 @@
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
-import '../../config/app_config.dart';
+import 'package:share_plus/share_plus.dart';
 import '../../models/spark.dart';
 import '../../repositories/sparks_repository.dart';
 import '../../services/backend_error.dart';
 import '../../theme/app_colors.dart';
 import '../../theme/app_dimens.dart';
 import '../../theme/app_text_styles.dart';
-import '../../widgets/app_button.dart';
-import '../../widgets/member_avatar.dart';
-import '../../widgets/remote_image.dart';
+import '../../widgets/screen_kit.dart';
+import 'sparks_screen.dart' show SparkPicture;
 
-/// A single Spark's detail page: image, vendor row, description,
-/// price/delivery/ready-in info, and "Send this Spark". Reached at
-/// /community/sparks/:id.
+/// One Spark — v4.0 §2 `GET /sparks?id=` (fresh price every time).
 class SparkDetailScreen extends StatefulWidget {
-  const SparkDetailScreen({super.key, required this.sparkId});
+  const SparkDetailScreen({super.key, required this.sparkId, this.initial});
+
   final String sparkId;
+
+  /// The card's product, shown while the fresh copy loads.
+  final SparkProduct? initial;
 
   @override
   State<SparkDetailScreen> createState() => _SparkDetailScreenState();
@@ -24,22 +25,30 @@ class SparkDetailScreen extends StatefulWidget {
 
 class _SparkDetailScreenState extends State<SparkDetailScreen> {
   final _repository = SparksRepository();
-  Spark? _spark;
+  SparkProduct? _product;
+  List<SparkRecipient> _recipients = const [];
   bool _loading = true;
+  String? _error;
 
   @override
   void initState() {
     super.initState();
+    _product = widget.initial;
     _load();
   }
 
   Future<void> _load() async {
-    setState(() => _loading = true);
     try {
-      final spark = await _repository.sparkDetails(widget.sparkId);
-      if (mounted) setState(() => _spark = spark);
+      final r = await _repository.product(widget.sparkId);
+      if (mounted) {
+        setState(() {
+          _product = r.product;
+          _recipients = r.recipients;
+          _error = null;
+        });
+      }
     } catch (error) {
-      if (mounted) BackendError.showSnackBar(context, error);
+      if (mounted) setState(() => _error = BackendError.messageFor(error));
     } finally {
       if (mounted) setState(() => _loading = false);
     }
@@ -47,131 +56,78 @@ class _SparkDetailScreenState extends State<SparkDetailScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final spark = _spark;
+    final p = _product;
     return Scaffold(
       backgroundColor: AppColors.inkDeep,
       body: SafeArea(
-        child: _loading
-            ? const Center(child: CircularProgressIndicator(color: AppColors.lime))
-            : spark == null
-                ? Center(child: Text('Not found.', style: AppTextStyles.secondary()))
-                : Column(
-                    children: [
-                      Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: AppDimens.space2, vertical: AppDimens.space2),
-                        child: Row(
+        child: Column(
+          children: [
+            TitleBar(title: p?.typeLabel ?? 'Spark', onBack: () => context.pop()),
+            Expanded(
+              child: p == null
+                  ? Center(
+                      child: _loading
+                          ? const CircularProgressIndicator(color: AppColors.lime)
+                          : Text(_error ?? 'That Spark is no longer available.', style: AppTextStyles.secondary()),
+                    )
+                  : ListView(
+                      padding: const EdgeInsets.fromLTRB(AppDimens.pageMargin, 0, AppDimens.pageMargin, AppDimens.space8),
+                      children: [
+                        AspectRatio(aspectRatio: 4 / 3, child: SparkPicture(imageUrl: p.imageUrl, emoji: p.emoji, emojiSize: 72)),
+                        const SizedBox(height: AppDimens.space4),
+                        Text(p.title, style: AppTextStyles.displayLarge()),
+                        if (p.vendorName != null) ...[
+                          const SizedBox(height: 4),
+                          Text(
+                            [p.vendorName!, if (p.vendorPlace != null) p.vendorPlace!].join(' · '),
+                            style: AppTextStyles.body(color: AppColors.muted),
+                          ),
+                        ],
+                        const SizedBox(height: AppDimens.space3),
+                        Wrap(
+                          spacing: 12,
+                          runSpacing: 6,
                           children: [
-                            IconButton(onPressed: () => context.pop(), icon: const Icon(Icons.chevron_left, color: AppColors.cream)),
-                            const Spacer(),
-                            IconButton(onPressed: () {}, icon: const Icon(Icons.favorite_border, color: AppColors.cream)),
+                            for (final c in p.currencies)
+                              Text(formatSparkMoney(p.prices[c]!, c), style: AppTextStyles.heading(color: AppColors.lime)),
                           ],
                         ),
-                      ),
-                      Expanded(
-                        child: ListView(
-                          padding: const EdgeInsets.symmetric(horizontal: AppDimens.pageMargin),
-                          children: [
-                            ClipRRect(
-                              borderRadius: BorderRadius.circular(AppDimens.radiusCard),
-                              child: SizedBox(
-                                height: 190,
-                                width: double.infinity,
-                                child: RemoteImage(url: spark.imageUrl, bucket: AppConfig.bucketSparkImages),
-                              ),
-                            ),
-                            const SizedBox(height: AppDimens.space4),
-                            Text(spark.category.toUpperCase(), style: AppTextStyles.label(color: AppColors.lime)),
-                            const SizedBox(height: 4),
-                            Text(spark.title, style: AppTextStyles.displaySmall().copyWith(fontSize: 20)),
-                            const SizedBox(height: AppDimens.space2),
-                            Text(spark.priceLabel, style: AppTextStyles.bodyBold().copyWith(color: AppColors.lime, fontSize: 18)),
-                            const SizedBox(height: AppDimens.space4),
-                            if ((spark.description ?? '').isNotEmpty) ...[
-                              Text(spark.description!, style: AppTextStyles.body()),
-                              const SizedBox(height: AppDimens.space4),
-                            ],
-                            Container(
-                              width: double.infinity,
-                              padding: const EdgeInsets.all(AppDimens.space4),
-                              decoration: BoxDecoration(
-                                color: AppColors.cardFillDark,
-                                borderRadius: BorderRadius.circular(AppDimens.radiusCard),
-                                border: Border.all(color: AppColors.cardBorderDark, width: AppDimens.borderWidth),
-                              ),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  _InfoRow(icon: Icons.payments_outlined, label: 'Price', value: spark.priceLabel),
-                                  const SizedBox(height: AppDimens.space2),
-                                  _InfoRow(icon: Icons.local_shipping_outlined, label: 'Delivery', value: spark.deliveryLabel),
-                                  const SizedBox(height: AppDimens.space2),
-                                  _InfoRow(icon: Icons.schedule, label: 'Ready in', value: spark.readyInLabel),
-                                ],
-                              ),
-                            ),
-                            const SizedBox(height: AppDimens.space4),
-                            if ((spark.vendorName ?? '').isNotEmpty)
-                              Container(
-                                width: double.infinity,
-                                padding: const EdgeInsets.all(AppDimens.space3),
-                                decoration: BoxDecoration(
-                                  color: AppColors.cardFillDark,
-                                  borderRadius: BorderRadius.circular(AppDimens.radiusCard),
-                                  border: Border.all(color: AppColors.cardBorderDark, width: AppDimens.borderWidth),
-                                ),
-                                child: Row(
-                                  children: [
-                                    const SizedBox(width: 40, height: 40, child: MemberAvatar(storagePath: null, borderRadius: 20)),
-                                    const SizedBox(width: AppDimens.space3),
-                                    Expanded(
-                                      child: Column(
-                                        crossAxisAlignment: CrossAxisAlignment.start,
-                                        children: [
-                                          Text('Vendor', style: AppTextStyles.secondary()),
-                                          Text(spark.vendorName!, style: AppTextStyles.bodyBold()),
-                                        ],
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            const SizedBox(height: AppDimens.space5),
-                            PrimaryButton(label: 'Send this Spark', onPressed: () => context.push('/community/sparks/${spark.id}/send')),
-                            const SizedBox(height: AppDimens.space3),
-                            Row(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              children: [
-                                TextButton(onPressed: () {}, child: Text('Share', style: AppTextStyles.secondary())),
-                                Text('  ·  ', style: AppTextStyles.secondary()),
-                                TextButton(onPressed: () {}, child: Text('Save for later', style: AppTextStyles.secondary())),
-                              ],
-                            ),
-                            const SizedBox(height: AppDimens.space4),
-                          ],
+                        if (p.readyLabel != null) ...[
+                          const SizedBox(height: 4),
+                          Text(p.readyLabel!, style: AppTextStyles.secondary()),
+                        ],
+                        if (p.description != null) ...[
+                          const SizedBox(height: AppDimens.space4),
+                          Text(p.description!, style: AppTextStyles.body().copyWith(height: 1.55)),
+                        ],
+                        if (p.deliveryNote != null) ...[
+                          const SizedBox(height: AppDimens.space4),
+                          TintNote(p.deliveryNote!),
+                        ],
+                        if (_error != null) ...[
+                          const SizedBox(height: AppDimens.space3),
+                          Text(_error!, style: AppTextStyles.body(color: AppColors.alert)),
+                        ],
+                        const SizedBox(height: AppDimens.space6),
+                        BigPrimaryButton(
+                          label: 'Send or keep this Spark',
+                          onPressed: _loading || p.currencies.isEmpty || _error != null
+                              ? null
+                              : () => context.push('/community/sparks/${p.id}/send', extra: (p, _recipients)),
                         ),
-                      ),
-                    ],
-                  ),
+                        if (p.shareUrl != null) ...[
+                          const SizedBox(height: AppDimens.space3),
+                          BigSecondaryButton(
+                            label: 'Share',
+                            onPressed: () => Share.share('${p.title} — ${p.shareUrl}'),
+                          ),
+                        ],
+                      ],
+                    ),
+            ),
+          ],
+        ),
       ),
-    );
-  }
-}
-
-class _InfoRow extends StatelessWidget {
-  const _InfoRow({required this.icon, required this.label, required this.value});
-  final IconData icon;
-  final String label;
-  final String value;
-
-  @override
-  Widget build(BuildContext context) {
-    return Row(
-      children: [
-        Icon(icon, size: 16, color: AppColors.lime),
-        const SizedBox(width: AppDimens.space2),
-        Expanded(child: Text(label, style: AppTextStyles.secondary())),
-        Text(value, style: AppTextStyles.bodyBold().copyWith(fontSize: 13)),
-      ],
     );
   }
 }

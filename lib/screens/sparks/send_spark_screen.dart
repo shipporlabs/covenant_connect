@@ -1,286 +1,343 @@
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
-import '../../config/app_config.dart';
-import '../../models/profile.dart';
 import '../../models/spark.dart';
-import '../../repositories/profile_repository.dart';
-import '../../repositories/spotlight_repository.dart';
 import '../../repositories/sparks_repository.dart';
 import '../../services/backend_error.dart';
+import '../../services/in_app_payment.dart';
 import '../../theme/app_colors.dart';
 import '../../theme/app_dimens.dart';
 import '../../theme/app_text_styles.dart';
-import '../../widgets/app_button.dart';
-import '../../widgets/member_avatar.dart';
+import '../../widgets/screen_kit.dart';
+import '../../widgets/top_up_sheet.dart' show CurrencySwitch;
 
-/// "Send this Spark" step 1 of 2: pick a recipient from the member's
-/// accepted connections, an optional note, a delivery address, and a
-/// price breakdown, then "Continue to payment". Row-level security
-/// explicitly allows a member to insert their own `spark_orders` row
-/// (unlike membership/Points checkout, which must go through the
-/// backend), so this now inserts the order directly via
-/// `SparksRepository.placeOrder` rather than calling a public checkout
-/// endpoint the guide never mentions for Sparks. That call only creates
-/// the order as `pending` — it does not collect payment; see
-/// `placeOrder`'s doc comment for what's still unconfirmed about that
-/// step.
+/// The buy form — v4.0 §3–§5, paid inside the app (v4.1). Who it's for,
+/// a note, the date and address only when the product's `form` asks for
+/// them, the currency, then "Pay ₦3,750".
 class SendSparkScreen extends StatefulWidget {
-  const SendSparkScreen({super.key, required this.sparkId});
+  const SendSparkScreen({super.key, required this.sparkId, this.product, this.recipients});
+
   final String sparkId;
+  final SparkProduct? product;
+  final List<SparkRecipient>? recipients;
 
   @override
   State<SendSparkScreen> createState() => _SendSparkScreenState();
 }
 
 class _SendSparkScreenState extends State<SendSparkScreen> {
-  final _sparksRepository = SparksRepository();
-  final _spotlightRepository = SpotlightRepository();
-  final _profileRepository = ProfileRepository();
+  final _repository = SparksRepository();
+  final _note = TextEditingController();
+  final _delivery = TextEditingController();
 
-  final _noteController = TextEditingController();
-  final _addressController = TextEditingController();
+  SparkProduct? _product;
+  List<SparkRecipient> _recipients = const [];
+  String? _recipientId; // null = just for me
+  DateTime? _date;
+  String _currency = 'NGN';
 
-  Spark? _spark;
-  List<Profile> _recipients = [];
-  String? _selectedProfileId;
-  bool _loading = true;
-  bool _submitting = false;
+  String? _dateError;
+  String? _deliveryError;
+  String? _recipientError;
+  String? _formError;
+
+  bool _starting = false;
+  PayPhase? _phase;
+
+  bool get _busy => _starting || _phase != null;
 
   @override
   void initState() {
     super.initState();
-    _load();
+    _product = widget.product;
+    _recipients = widget.recipients ?? const [];
+    _pickCurrency();
+    _reload();
+  }
+
+  void _pickCurrency() {
+    final p = _product;
+    if (p != null && !p.prices.containsKey(_currency) && p.currencies.isNotEmpty) _currency = p.currencies.first;
+  }
+
+  Future<void> _reload() async {
+    try {
+      final r = await _repository.product(widget.sparkId);
+      if (!mounted) return;
+      setState(() {
+        _product = r.product;
+        _recipients = r.recipients;
+        if (_recipientId != null && !_recipients.any((x) => x.id == _recipientId)) _recipientId = null;
+        _pickCurrency();
+      });
+    } catch (error) {
+      if (mounted && _product == null) setState(() => _formError = BackendError.messageFor(error));
+    }
   }
 
   @override
   void dispose() {
-    _noteController.dispose();
-    _addressController.dispose();
+    _note.dispose();
+    _delivery.dispose();
     super.dispose();
   }
 
-  Future<void> _load() async {
-    setState(() => _loading = true);
-    try {
-      final spark = await _sparksRepository.sparkDetails(widget.sparkId);
-      final myProfileId = (await _profileRepository.myProfile()).id;
-      final rows = await _spotlightRepository.myAcceptedConnections();
-      final recipients = <Profile>[];
-      for (final row in rows) {
-        final requesterId = row['requester_id'].toString();
-        final addresseeId = row['addressee_id'].toString();
-        final otherId = requesterId == myProfileId ? addresseeId : requesterId;
-        try {
-          recipients.add(await _profileRepository.profileDetails(otherId));
-        } catch (_) {
-          // Skip a connection we can't resolve rather than failing the
-          // whole recipient list.
-        }
-      }
-      if (mounted) {
-        setState(() {
-          _spark = spark;
-          _recipients = recipients;
-        });
-      }
-    } catch (error) {
-      if (mounted) BackendError.showSnackBar(context, error);
-    } finally {
-      if (mounted) setState(() => _loading = false);
+  String? get _ymd {
+    final d = _date;
+    if (d == null) return null;
+    return '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+  }
+
+  Future<void> _chooseDate() async {
+    final today = watToday();
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: _date ?? today,
+      firstDate: today,
+      lastDate: today.add(const Duration(days: 365)),
+      builder: (context, child) => Theme(
+        data: Theme.of(context).copyWith(
+          colorScheme: const ColorScheme.dark(primary: AppColors.lime, onPrimary: AppColors.ink, surface: AppColors.ink),
+        ),
+        child: child!,
+      ),
+    );
+    if (picked != null) {
+      setState(() {
+        _date = picked;
+        _dateError = null;
+      });
     }
   }
 
-  Future<void> _continueToPayment() async {
-    final spark = _spark;
-    if (spark == null || _selectedProfileId == null) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Pick who this Spark is for first.')));
-      return;
-    }
-    setState(() => _submitting = true);
+  bool _validate(SparkProduct p) {
+    final f = p.form;
+    setState(() {
+      _dateError = f.showsDate && f.requiresDate && _date == null
+          ? (p.fulfilmentType == 'session' ? 'Please choose a preferred session date.' : 'Please choose a date.')
+          : null;
+      _deliveryError = f.showsDelivery && f.requiresDelivery && _delivery.text.trim().isEmpty
+          ? 'Please add ${(f.deliveryLabel ?? 'the details').toLowerCase()}.'
+          : null;
+      _recipientError = null;
+      _formError = null;
+    });
+    return _dateError == null && _deliveryError == null;
+  }
+
+  Future<void> _pay() async {
+    final p = _product;
+    if (p == null || _busy) return;
+    FocusScope.of(context).unfocus();
+    if (!_validate(p)) return;
+    setState(() => _starting = true);
     try {
-      final amountMinor = ((spark.priceNgn ?? 0) * 100).round();
-      final orderId = await _sparksRepository.placeOrder(
-        serviceId: spark.id,
-        vendorId: spark.vendorId,
-        recipientProfileId: _selectedProfileId,
-        note: _noteController.text.trim(),
-        deliveryDetails: _addressController.text.trim(),
-        amountMinor: amountMinor,
+      final start = await _repository.checkout(
+        productId: p.id,
+        currency: _currency,
+        recipientProfileId: _recipientId,
+        note: _note.text.trim(),
+        scheduledFor: p.form.showsDate ? _ymd : null,
+        deliveryDetails: p.form.showsDelivery ? _delivery.text.trim() : null,
       );
-      if (mounted) context.push('/community/sparks/sent/$orderId');
+      if (!mounted) return;
+      setState(() => _starting = false);
+      final orderId = start.order?['id']?.toString();
+      final check = await payInApp(
+        context,
+        start: start,
+        kind: 'spark',
+        onPhase: (ph) {
+          if (mounted) setState(() => _phase = ph);
+        },
+      );
+      if (!mounted) return;
+      if (check.paid) {
+        // v4.0 §5: open the order.
+        context.pushReplacement('/community/sparks/orders/${check.orderId ?? orderId}');
+      } else if (check.failed) {
+        setState(() => _formError = paymentFailedMessage);
+      } else if (!check.cancelled) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text("We're still confirming your payment. Your Spark will appear in My Sparks as soon as it's confirmed."),
+        ));
+        context.pushReplacement('/community/sparks/orders');
+      }
+    } on SparkCheckoutException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        switch (e.field) {
+          case 'date':
+            _dateError = e.message;
+          case 'delivery':
+            _deliveryError = e.message;
+          case 'recipient':
+            _recipientError = e.message;
+          default:
+            _formError = e.message;
+        }
+      });
+      if (e.field == 'recipient') _reload();
+      if (e.goBack) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.message)));
+        context.go('/community/sparks');
+      } else if (e.otherCurrency && p.currencies.length > 1) {
+        setState(() => _currency = p.currencies.firstWhere((c) => c != _currency, orElse: () => _currency));
+      } else if (e.toProfile) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(e.message),
+          action: SnackBarAction(label: 'Profile', onPressed: () => context.push('/profile/settings/edit')),
+        ));
+      }
     } catch (error) {
       if (mounted) BackendError.showSnackBar(context, error);
     } finally {
-      if (mounted) setState(() => _submitting = false);
+      if (mounted) {
+        setState(() {
+          _starting = false;
+          _phase = null;
+        });
+      }
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final spark = _spark;
-
+    final p = _product;
     return Scaffold(
       backgroundColor: AppColors.inkDeep,
       body: SafeArea(
-        child: _loading
-            ? const Center(child: CircularProgressIndicator(color: AppColors.lime))
-            : spark == null
-                ? Center(child: Text('Not found.', style: AppTextStyles.secondary()))
-                : Column(
-                    children: [
-                      Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: AppDimens.pageMargin, vertical: AppDimens.space3),
-                        child: Row(
-                          children: [
-                            IconButton(onPressed: () => context.pop(), icon: const Icon(Icons.chevron_left, color: AppColors.cream)),
-                            Expanded(
-                              child: Column(
-                                children: [
-                                  Text('SEND THIS SPARK', style: AppTextStyles.heading()),
-                                  Text('Step 1 of 2', style: AppTextStyles.secondary()),
-                                ],
-                              ),
-                            ),
-                            const SizedBox(width: 44),
-                          ],
-                        ),
-                      ),
-                      Expanded(
-                        child: ListView(
-                          padding: const EdgeInsets.symmetric(horizontal: AppDimens.pageMargin),
-                          children: [
-                            Container(
-                              padding: const EdgeInsets.all(AppDimens.space3),
-                              decoration: BoxDecoration(
-                                color: AppColors.cardFillDark,
-                                borderRadius: BorderRadius.circular(AppDimens.radiusCard),
-                                border: Border.all(color: AppColors.cardBorderDark, width: AppDimens.borderWidth),
-                              ),
-                              child: Row(
-                                children: [
-                                  Expanded(child: Text(spark.title, style: AppTextStyles.bodyBold())),
-                                  Text(spark.priceLabel, style: AppTextStyles.label(color: AppColors.lime)),
-                                ],
-                              ),
-                            ),
-                            const SizedBox(height: AppDimens.space5),
-                            Text('Who is this for?', style: AppTextStyles.bodyBold()),
-                            const SizedBox(height: AppDimens.space2),
-                            if (_recipients.isEmpty)
-                              Text('No connections yet — Pray & Connect with someone first.', style: AppTextStyles.secondary())
-                            else
-                              for (final profile in _recipients) ...[
-                                RadioListTile<String>(
-                                  value: profile.id,
-                                  groupValue: _selectedProfileId,
-                                  onChanged: (v) => setState(() => _selectedProfileId = v),
-                                  activeColor: AppColors.lime,
-                                  contentPadding: EdgeInsets.zero,
-                                  title: Text(profile.name ?? 'A member', style: AppTextStyles.body()),
-                                  secondary: SizedBox(
-                                    width: 36,
-                                    height: 36,
-                                    child: MemberAvatar(storagePath: profile.photoUrl, bucket: AppConfig.bucketProfilePhotos, borderRadius: 18),
-                                  ),
-                                ),
-                              ],
-                            const SizedBox(height: AppDimens.space4),
-                            Text('Add a note (optional)', style: AppTextStyles.bodyBold()),
-                            const SizedBox(height: AppDimens.space2),
-                            Container(
-                              decoration: BoxDecoration(
-                                color: AppColors.cardFillDark,
-                                borderRadius: BorderRadius.circular(AppDimens.radiusCard),
-                                border: Border.all(color: AppColors.cardBorderDark, width: AppDimens.borderWidth),
-                              ),
-                              padding: const EdgeInsets.all(AppDimens.space3),
-                              child: TextField(
-                                controller: _noteController,
-                                maxLength: 200,
-                                maxLines: 3,
-                                style: AppTextStyles.body(),
-                                decoration: InputDecoration(
-                                  hintText: 'Write something encouraging…',
-                                  hintStyle: AppTextStyles.secondary(),
-                                  border: InputBorder.none,
-                                  counterStyle: AppTextStyles.secondary(),
-                                ),
-                              ),
-                            ),
-                            const SizedBox(height: AppDimens.space4),
-                            Text('Delivery address', style: AppTextStyles.bodyBold()),
-                            const SizedBox(height: AppDimens.space2),
-                            Container(
-                              decoration: BoxDecoration(
-                                color: AppColors.cardFillDark,
-                                borderRadius: BorderRadius.circular(AppDimens.radiusCard),
-                                border: Border.all(color: AppColors.cardBorderDark, width: AppDimens.borderWidth),
-                              ),
-                              padding: const EdgeInsets.symmetric(horizontal: AppDimens.space3),
-                              child: TextField(
-                                controller: _addressController,
-                                style: AppTextStyles.body(),
-                                decoration: InputDecoration(
-                                  hintText: 'Where should this be delivered?',
-                                  hintStyle: AppTextStyles.secondary(),
-                                  border: InputBorder.none,
-                                  isDense: true,
-                                ),
-                              ),
-                            ),
-                            const SizedBox(height: AppDimens.space5),
-                            Container(
-                              width: double.infinity,
-                              padding: const EdgeInsets.all(AppDimens.space4),
-                              decoration: BoxDecoration(
-                                color: AppColors.cardFillActive,
-                                borderRadius: BorderRadius.circular(AppDimens.radiusCard),
-                                border: Border.all(color: AppColors.lime.withOpacity(0.4), width: AppDimens.borderWidth),
-                              ),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  _PriceRow(label: spark.title, value: spark.priceLabel),
-                                  Padding(
-                                    padding: const EdgeInsets.symmetric(vertical: AppDimens.space2),
-                                    child: Divider(color: AppColors.cardBorderDark, height: 1),
-                                  ),
-                                  _PriceRow(label: 'Total', value: spark.priceLabel, bold: true),
-                                ],
-                              ),
-                            ),
-                            const SizedBox(height: AppDimens.space5),
-                          ],
-                        ),
-                      ),
-                      Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: AppDimens.pageMargin, vertical: AppDimens.space3),
-                        child: PrimaryButton(
-                          label: _submitting ? 'Processing…' : 'Continue to payment',
-                          onPressed: _submitting ? null : _continueToPayment,
-                        ),
-                      ),
-                    ],
-                  ),
+        child: Column(
+          children: [
+            TitleBar(title: 'Send a Spark', onBack: () => context.pop()),
+            Expanded(
+              child: p == null
+                  ? Center(
+                      child: _formError == null
+                          ? const CircularProgressIndicator(color: AppColors.lime)
+                          : Text(_formError!, style: AppTextStyles.secondary()),
+                    )
+                  : _form(p),
+            ),
+          ],
+        ),
       ),
     );
   }
-}
 
-class _PriceRow extends StatelessWidget {
-  const _PriceRow({required this.label, required this.value, this.bold = false});
-  final String label;
-  final String value;
-  final bool bold;
-
-  @override
-  Widget build(BuildContext context) {
-    final style = bold ? AppTextStyles.bodyBold() : AppTextStyles.secondary();
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+  Widget _form(SparkProduct p) {
+    final f = p.form;
+    final price = p.prices[_currency];
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(AppDimens.pageMargin, AppDimens.space2, AppDimens.pageMargin, AppDimens.space8),
       children: [
-        Text(label, style: style),
-        Text(value, style: bold ? AppTextStyles.bodyBold(color: AppColors.lime) : style),
+        Text(p.title, style: AppTextStyles.displayMedium()),
+        if (p.vendorName != null) Text(p.vendorName!, style: AppTextStyles.secondary()),
+        const SizedBox(height: AppDimens.space5),
+        Text('Who is it for?', style: AppTextStyles.bodyBold(color: AppColors.muted)),
+        const SizedBox(height: AppDimens.space2),
+        Wrap(
+          spacing: 10,
+          runSpacing: 10,
+          children: [
+            SquareChip(label: 'Just for me', selected: _recipientId == null, onTap: () => setState(() => _recipientId = null)),
+            for (final r in _recipients)
+              SquareChip(label: r.name, selected: _recipientId == r.id, onTap: () => setState(() => _recipientId = r.id)),
+          ],
+        ),
+        if (_recipients.isEmpty) ...[
+          const SizedBox(height: 6),
+          Text('You can send a Spark to anyone you have an accepted Pray & Connect with.', style: AppTextStyles.secondary()),
+        ],
+        if (_recipientError != null) ...[
+          const SizedBox(height: 6),
+          Text(_recipientError!, style: AppTextStyles.secondary(color: AppColors.alert)),
+        ],
+        const SizedBox(height: AppDimens.space5),
+        BoxedField(
+          label: 'Your note (optional)',
+          controller: _note,
+          hint: 'Praying for you this week.',
+          minLines: 3,
+          maxLines: 6,
+          maxLength: f.noteMax,
+        ),
+        if (f.showsDate) ...[
+          const SizedBox(height: AppDimens.space5),
+          Text('${f.dateLabel ?? 'Date'}${f.requiresDate ? '' : ' (optional)'}', style: AppTextStyles.bodyBold(color: AppColors.muted)),
+          const SizedBox(height: AppDimens.space2),
+          GestureDetector(
+            onTap: _chooseDate,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
+              decoration: BoxDecoration(
+                color: kFieldFill,
+                border: Border.all(color: _dateError != null ? AppColors.alert : AppColors.cream.withOpacity(0.15)),
+              ),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      _ymd == null ? 'Choose a date' : sparkDateOnly(_ymd!),
+                      style: AppTextStyles.body(color: _ymd == null ? AppColors.muted : AppColors.cream),
+                    ),
+                  ),
+                  const Icon(Icons.calendar_today_outlined, color: AppColors.lime, size: 20),
+                ],
+              ),
+            ),
+          ),
+          if (_dateError != null) ...[
+            const SizedBox(height: 6),
+            Text(_dateError!, style: AppTextStyles.secondary(color: AppColors.alert)),
+          ],
+        ],
+        if (f.showsDelivery) ...[
+          const SizedBox(height: AppDimens.space5),
+          BoxedField(
+            label: '${f.deliveryLabel ?? 'Details'}${f.requiresDelivery ? '' : ' (optional)'}',
+            controller: _delivery,
+            hint: f.deliveryHint,
+            minLines: 2,
+            maxLines: 5,
+            maxLength: f.deliveryMax,
+            errorText: _deliveryError,
+            onChanged: (_) {
+              if (_deliveryError != null) setState(() => _deliveryError = null);
+            },
+          ),
+        ],
+        if (p.isDigital) ...[
+          const SizedBox(height: AppDimens.space5),
+          const TintNote("This is a digital Spark. You'll get it on your order as soon as payment clears."),
+        ],
+        if (p.currencies.length > 1) ...[
+          const SizedBox(height: AppDimens.space5),
+          Text('Pay in', style: AppTextStyles.bodyBold(color: AppColors.muted)),
+          const SizedBox(height: AppDimens.space2),
+          CurrencySwitch(value: _currency, onChanged: _busy ? null : (c) => setState(() => _currency = c)),
+        ],
+        if (_formError != null) ...[
+          const SizedBox(height: AppDimens.space4),
+          Text(_formError!, style: AppTextStyles.body(color: AppColors.alert)),
+        ],
+        const SizedBox(height: AppDimens.space6),
+        BigPrimaryButton(
+          label: _phase == PayPhase.confirming
+              ? 'Confirming your payment…'
+              : price == null
+                  ? 'Not available in this currency'
+                  : 'Pay ${formatSparkMoney(price, _currency)}',
+          busy: _busy,
+          onPressed: price == null ? null : _pay,
+        ),
+        const SizedBox(height: AppDimens.space3),
+        Center(
+          child: Text(
+            'Payment is held against the order and released to the vendor on delivery.',
+            style: AppTextStyles.secondary(),
+            textAlign: TextAlign.center,
+          ),
+        ),
       ],
     );
   }

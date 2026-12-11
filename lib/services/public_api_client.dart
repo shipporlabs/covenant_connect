@@ -92,15 +92,27 @@ class PublicApiClient {
     }
     if (response.statusCode >= 400) {
       // Confirmed shape: `{"error":"message to show the member"}`.
+      // v3.8 refusals also carry `{"error":"media_limit","code":"daily",
+      // "message":"…","chat_media":{…}}` — prefer `message` then.
       String? message;
+      String? errorCode;
+      String? code;
+      Map<String, dynamic>? data;
       try {
         final decoded = jsonDecode(response.body);
-        if (decoded is Map && decoded['error'] is String) message = decoded['error'] as String;
+        if (decoded is Map) {
+          data = Map<String, dynamic>.from(decoded);
+          if (decoded['error'] is String) errorCode = decoded['error'] as String;
+          if (decoded['code'] is String) code = decoded['code'] as String;
+          final m = decoded['message'];
+          message = (m is String && m.trim().isNotEmpty) ? m : errorCode;
+        }
       } catch (_) {
         // Body wasn't JSON (or wasn't the expected shape) — fall back to
         // the raw body in PublicApiException.toString().
       }
-      throw PublicApiException(response.statusCode, response.body, message: message);
+      throw PublicApiException(response.statusCode, response.body,
+          message: message, errorCode: errorCode, code: code, data: data);
     }
     if (response.body.isEmpty) return {};
     final decoded = jsonDecode(response.body);
@@ -142,10 +154,19 @@ class PublicEndpointNotExposedException implements Exception {
 /// used your 7-day Gold pass.") — show that to the member directly
 /// rather than [toString], which is the fallback for anything else.
 class PublicApiException implements Exception {
-  PublicApiException(this.statusCode, this.body, {this.message});
+  PublicApiException(this.statusCode, this.body, {this.message, this.errorCode, this.code, this.data});
   final int statusCode;
   final String body;
   final String? message;
+
+  /// The body's `error` field (e.g. `media_limit`, `phone_detected`).
+  final String? errorCode;
+
+  /// The body's `code` field (e.g. `daily`, `too_long`).
+  final String? code;
+
+  /// The whole decoded JSON body, when it was an object.
+  final Map<String, dynamic>? data;
 
   @override
   String toString() => message ?? 'Request failed ($statusCode): $body';

@@ -69,8 +69,8 @@
 	<key>NSCameraUsageDescription</key>
 	<string>Take profile photos and record your intro video.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
-	<string>Choose photos for your profile.</string>
+	<string>Choose photos for your profile and to send in chat.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Record sound for your intro video.</string>
+	<string>Record voice notes in chat and sound for your intro video.</string>
 </dict>
 </plist>

@@ -369,6 +369,201 @@ pull-to-refresh via `RefreshIndicator`; added on top of that:
   doing — the manual refresh button and pull-to-refresh gesture still
   report errors directly since those are user-initiated.
 
+## 0o. December 2026 — v4.1 every payment inside the app; v4.0 Covenant Sparks
+
+**In-app payments (v4.1)** — `lib/services/in_app_payment.dart` runs every
+payment (membership, Points, the number-exchange top-up, Sparks):
+1. `POST /checkout` → `CheckoutStart` (`access_code`, `url`, `reference`,
+   `return_url`, `payment.native_sheet`). The reference is saved at once
+   (`PendingPaymentStore`).
+2. `native_sheet` and a public key built in → Paystack's card sheet
+   (`lib/services/paystack_sheet.dart`, `paystack_flutter_sdk`). Cancelled
+   or declined → "Try card again" / "Pay another way". Sheet can't open →
+   straight to the in-app page.
+3. "Pay another way" / no sheet → `SecurePaymentScreen` (webview_flutter,
+   "Secure payment", close button). Reaching `return_url` is blocked and
+   closes it; banking-app links go to the phone.
+4. `GET /checkout-status?reference=` every 3 s for 60 s (then every 5 s up
+   to 3 min after the in-app page, for transfers). Closed by the member →
+   checked once, then back to the choices.
+5. App closed mid-payment: checked on start, on foreground and when a pay
+   or wallet screen opens (`PendingPaymentWatcher`); paid → a snackbar on
+   any screen (Sparks: "View" opens the order); pending > 24 h → cleared.
+
+Set-up: `MainActivity` now extends `FlutterFragmentActivity`; compileSdk ≥ 35;
+ProGuard keeps `com.paystack.**`. **Public key:** build with
+`--dart-define=PAYSTACK_PUBLIC_KEY=pk_live_…` (live key with the live site).
+Without it the app skips the sheet and uses the in-app page — still no
+browser. No `launchUrl` to Paystack remains.
+
+**Covenant Sparks (v4.0)** replaces the old direct-table Sparks screens:
+shop (`GET /sparks`, categories, NGN/USD, emoji tile when no picture,
+empty-shop text), product (`?id=`, share link), buy form driven by
+`form` (recipient from `recipients` or "Just for me", note, date picker
+from today WAT, address/timing, field-level errors for `date_*`,
+`delivery_required`, `not_connected`), pay in-app → order screen. My
+Sparks (`GET /spark-orders`, Sent / Received), order (`?id=`: status pill,
+five-step progress, needs-review / reschedule / refund / dispute lines,
+delivery block with `open_delivery` per tap, timeline in WAT, receipt PDF
+refreshed before opening, Ask to cancel and Report a problem with up to 5
+photos uploaded to `spark-evidence/<user id>/…`). Receipts screen: Sparks
+rows open their order.
+
+**Store review (v4.1 §9):** Apple and Google may require their own billing
+for digital items (membership, Points). Check before submitting.
+
+## 0n. December 2026 — v3.9 Covenant Points wired to the real API
+
+- `lib/models/points.dart` now reads the exact v3.9 shapes: `wallet
+  {purchased_balance, allowance_balance, total}`, `monthly_allowance`,
+  `active_benefits {kind, target_id, expires_at}`, `unlocks`, `bundles
+  {id, credits, ngn, usd, tagline, best}` (minor units), `activity
+  {delta, kind, reason, balance_after}`, `usage`, `purchases`.
+- Bundle ids are `starter/regular/plus/max`; the old `"240"` guess is gone
+  (the Membership screen's points picker now opens Buy Points).
+- Buying (§4): `POST /checkout` with `return_url` → Paystack in an in-app
+  browser → `GET /checkout-status?reference=`. Checked every 4 s while the
+  page is open (closed automatically once paid), then every 3 s for a
+  minute after the member returns or taps "I've finished paying". Failed
+  and still-confirming wording from the guide. Naira / US dollars switch.
+- Top-up sheet (§5, `lib/widgets/top_up_sheet.dart`): "You need N more
+  Points", too-small bundles marked, smallest covering bundle
+  pre-selected. Used by the number exchange strip ("Top up to request"),
+  warm-intro priority and every unlock. After payment the member is asked
+  again — nothing is spent automatically. A server "not enough credits"
+  answer reopens the sheet.
+- Spending (§6): `POST /settings/points { kind }` for boosts, extra
+  Pray & Connect, viewer insight and warm-intro priority (switch on
+  `error`: `not_enough_points` / `rejected`); `unlock_chat_thread` for
+  chat extras (pick a conversation); phone number → Chats; Spotlight
+  reveal → Matches (needs a target). Extras already running are marked
+  Active and not sold again (except extra Pray & Connect).
+- Activity (§8–§9.1): `?limit=100`, kind icons, "Bought so far / Spent so
+  far", "{left} of {monthly} plan Points left this month", and a Payments
+  filter listing paid/failed Points payments (pending hidden).
+- Recently ended benefits are worked out from spend lines in `activity`
+  (the API has no list for them).
+- Home's Covenant Points tile opens the wallet.
+
+## 0m. December 2026 — Share your story, Ask a question, Covenant Points (41–44, 56–61)
+
+- **41–42 Share your story** (`/community/love-stories/share`): title,
+  couple, story (20+), optional photo (≤ 8 MB, shrunk on the phone) or
+  video (≤ 60 MB) with caption → v3.3 §4 `POST /stories` `upload_url`,
+  PUT, then `submit`. Then "Story received".
+- **43–44 Ask a question** (`/community/ask-and-learn/ask`): category,
+  question (10+), Ask anonymously → v3.3 §5 `POST /ask { action: ask }`.
+  "Courtship" is sent as `Dating & courtship` (the guide's example); the
+  other chips are sent as shown. **Backend to confirm:** `anonymous: true`
+  is sent only when the switch is on. If the server answers 400 about
+  it, the app does not re-send with the member's name. If it silently
+  ignores the field, the name would show — please confirm it's honoured.
+- **56–61 Covenant Points** (`/profile/points`, `buy`, `unlocks`,
+  `benefits`, `activity`, `added`): read from `GET /settings/points`;
+  field names inside `wallet`, `active_benefits`, `unlocks`, `bundles`
+  and `activity` are read tolerantly (see `lib/models/points.dart`).
+  Without that section the balance comes from `my_credit_wallet` and
+  benefits from `my_boosts`. Unlocks and bundles fall back to the
+  design's lists (80/₦2,200, 240/₦6,000, 500/₦11,500, 1,000/₦21,000).
+  Spending: warm-intro priority → `buy_boost('intro_priority')`; extra
+  Pray & Connect, profile boost, viewer insight → `POST /settings/points
+  { kind }`; phone number and Spotlight reveal send the member to Chats /
+  Matches where those happen. Buying: `POST /checkout { kind: points,
+  bundle }` → Paystack → poll `checkout-status` (3 s × 20) for a new
+  settled Points row → screen 61. "Top up" in warm intro and number
+  exchange now opens Buy Points.
+
+## 0l. December 2026 — v3.8 chat: starters, emoji, photos, voice notes, plan limits
+
+- **Starters (22–23):** `GET /suggestions` once when the chat opens; shown
+  while the chat has fewer than 3 messages, personal → icebreakers →
+  daily prompt. A tap fills the box; nothing sends until Send.
+- **Thread (24):** photos open full screen, voice notes play in place
+  (`audioplayers`), long-press reacts. Placeholder bodies (📷 Photo,
+  🎤/🎙 Voice note) are hidden next to their attachment. Links last an
+  hour: the chat re-reads `GET /messages` before using one older than
+  50 minutes, and when an image or voice note fails to load. A live
+  message with a placeholder body triggers a re-read to get its link.
+- **Emoji (25):** the app's own 24-emoji picker inserts at the cursor.
+- **Photo (26):** gallery → shrunk to 1600 px / quality 80 on the phone
+  (HEIC and oversized files re-encoded to JPG) → `POST /chat-upload` →
+  PUT with the real content type → `POST /messages` with the caption.
+- **Voice (27):** `record` package, AAC `.m4a` mono 64 kbps, stops and
+  sends at `max_voice_seconds` (60); `duration_seconds` is sent.
+- **Limits (28):** all wording and numbers come from `chat_media`. When
+  `can_send` is false the photo and mic buttons dim and the limit panel
+  shows; text and emoji still send. "See plans with more" opens
+  `/profile/membership`, hidden on Platinum.
+- `PublicApiException` now keeps the body's `error`, `code` and the whole
+  JSON (`message` is preferred over `error` for the text shown).
+- Android: `RECORD_AUDIO` permission; minSdk raised to 23 for `record`.
+
+## 0k. December 2026 — v3.7 Matches ↔ Browse all, warm intro, number exchange
+
+- **Home** shows two of today's matches; "See all" opens the Matches tab
+  on Browse all (`/matches?view=browse`).
+- **Matches tab (12–14):** a Today's matches | Browse all switch (app
+  only; both lists kept in memory via an `IndexedStack`). The end-of-list
+  card follows the last match ("You've seen all N for today", Browse all
+  members, Shuffle a new set, upgrade line when `next_tier` is set).
+  **Browse all** (`lib/screens/matches/browse_all_view.dart`): `GET /members`
+  newest first, paged on scroll, opposite gender by default, Team badge
+  (`is_staff`/`is_advisor`), heart = Save, `ignored_filters` shown with a
+  lock and Upgrade. Search "by name, city or church" sends `search`,
+  `location` and `denomination` in parallel and merges the results.
+- **Warm intro (15–16):** `/warm-intro/:id` (`warm_intro_screen.dart`).
+  Loads the latest request, `my_boosts` and `my_credit_wallet` together;
+  an open request shows the progress (Requested → In review → Call booked
+  → Introduced, Priority badge); otherwise the form with an optional
+  note. "Jump the advisor queue" = `buy_boost('intro_priority')`, 100
+  Points, or "Top up" under 100. The profile's card reads "Warm intro
+  requested · {label}" while a request is open.
+- **Number exchange in chat (17–20):** `lib/widgets/number_exchange_strip.dart`
+  at the top of a conversation once the two are connected. Request (60
+  Points, "Top up" under 60), waiting, Accept/Decline, then the number
+  with Call (`tel:`), WhatsApp (`wa.me`) and Withdraw — shown in chat for
+  48 hours after `responded_at`. Reloads on open, after each action and
+  every 30 s. A message refused with `phone_detected` points the member
+  to the strip. The same states are on the member profile's Contact card.
+- **"Top up"** opens Membership for now; point it at the Points screen
+  once that exists.
+
+## 0j. December 2026 — v3.6 Home (Daily Spark), Daily Matches, Member profile; photo upload format
+
+**Photo upload "Invalid body".** `/settings/media` now follows the v3.3
+guide §8 exactly: `upload_url { kind: main_photo|photo|video, ext }` →
+`{ upload_url, path, bucket }`; PUT; then `set_main { storage_path }` for
+the main photo or `add { kind, storage_path, bytes }` for the gallery;
+`delete { media_id }`. The main photo is its own slot (slot 1) on Photos.
+
+**Home (01–05).** `lib/widgets/daily_spark_card.dart` on
+`rpc('daily_spark_today')` / `rpc('answer_daily_spark', { _choice, _text })`:
+choice and written kinds, results bars with "· your pick", quiz tick,
+"Community results appear once 5 members have answered", streak and
+next-bonus hints, points toast; Home reloads the Spark and `GET /home`
+after answering. Tiles: Pray & Connect from `connect_usage`
+(`daily_limit - used_today`, "Unlimited"), Membership, Covenant Points.
+
+**Daily Matches (06–07).** Meter, Filters (full screen with the exact
+v3.6 values; "Show N matches" counts live), the member's own ID-verified
+switch (Gold/Platinum, off by default), New set (new seed), large cards
+with Verified badge, match %, quote, three "Why you match" lines (`reasons[].text`
+or plain strings), Pray & Connect / View full profile; locked cards
+blurred with "Upgrade to unlock".
+
+**Member profile (08–10).** Overview, "You both share" (`shared_answers`
+as a list), photos & intro video, Faith & intentions, What makes them,
+them, Their sound (`sound_*`), Contact locks (`contact_unlocked`,
+`phone_unlocked`), Contact Exchange (`phone_exchange_for`,
+`request_/respond_/revoke_phone_exchange`), Seek warm intro (checks for an
+existing request), Block or report, sticky Pray & Connect / Save.
+
+**Backend actions use `me.id` from `GET /home`** (cached per session in
+`HomeRepository.me()`), not the sign-in id: Pray & Connect inserts into
+`connection_requests` with the standard note; Save uses
+`candidate_key = md5(profile id)` (new `crypto` dependency) with 23505 =
+already saved; warm intro 23505 = already requested.
+
 ## 0i. December 2026 — v3.5 accounts, onboarding order, splash
 
 **Why "nothing was saved".** Three things, all fixed:

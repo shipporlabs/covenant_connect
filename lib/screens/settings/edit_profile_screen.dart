@@ -468,6 +468,7 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
           child: Column(
             children: [
               SizedBox(
+                width: double.infinity,
                 height: 52,
                 child: Stack(
                   alignment: Alignment.center,

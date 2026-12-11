@@ -1,9 +1,11 @@
-import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
-import 'package:url_launcher/url_launcher.dart';
 import '../../models/membership_plan.dart';
+import '../../models/payment.dart';
+import '../../repositories/home_repository.dart';
 import '../../repositories/membership_repository.dart';
+import '../../services/in_app_payment.dart';
+import '../../services/pending_payment_watcher.dart';
 import '../../services/backend_error.dart';
 import '../../theme/app_colors.dart';
 import '../../theme/app_dimens.dart';
@@ -11,16 +13,10 @@ import '../../theme/app_text_styles.dart';
 import '../../widgets/app_button.dart';
 import '../../widgets/app_card.dart';
 
-/// Checkout flow is now wired against the **confirmed** v3 mobile API:
-/// `POST /api/public/mobile/checkout` returns a Paystack URL, which this
-/// screen opens in an in-app browser tab; `GET
-/// /api/public/mobile/checkout-status` is then polled every 3 seconds
-/// for up to 60 seconds once the member returns to the app (detected via
-/// [WidgetsBindingObserver] resume, since there's no webview-close
-/// callback without embedding a real webview) — matching the guide's own
-/// polling instructions. The plan/tier is never granted client-side; a
-/// `paid`/`active` status from the poll is only a signal to refetch the
-/// profile and plans.
+/// Membership plans. Paying happens inside the app (mobile API v4.1):
+/// Paystack's card sheet, or Paystack's page in an in-app WebView for
+/// "Pay another way", then `GET /checkout-status?reference=`. The plan is
+/// never granted by the app — a paid check only triggers a refresh.
 class MembershipScreen extends StatefulWidget {
   const MembershipScreen({super.key});
 
@@ -28,35 +24,19 @@ class MembershipScreen extends StatefulWidget {
   State<MembershipScreen> createState() => _MembershipScreenState();
 }
 
-class _MembershipScreenState extends State<MembershipScreen> with WidgetsBindingObserver {
+class _MembershipScreenState extends State<MembershipScreen> {
   final _repository = MembershipRepository();
   List<MembershipPlan> _plans = [];
   bool _loading = true;
   bool _upgrading = false;
   bool _annual = false;
-
-  bool _awaitingReturn = false;
   bool _confirming = false;
 
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addObserver(this);
+    PendingPaymentWatcher.check();
     _load();
-  }
-
-  @override
-  void dispose() {
-    WidgetsBinding.instance.removeObserver(this);
-    super.dispose();
-  }
-
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed && _awaitingReturn) {
-      _awaitingReturn = false;
-      _pollCheckoutStatus();
-    }
   }
 
   Future<void> _load() async {
@@ -77,22 +57,43 @@ class _MembershipScreenState extends State<MembershipScreen> with WidgetsBinding
     await _load();
   }
 
-  Future<void> _openCheckout(Future<String> Function() startCheckout) async {
+  Future<void> _openCheckout(Future<CheckoutStart> Function() startCheckout) async {
     setState(() => _upgrading = true);
     try {
-      final url = await startCheckout();
-      final opened = await launchUrl(Uri.parse(url), mode: LaunchMode.inAppBrowserView);
-      if (!opened) throw StateError('Could not open the checkout page.');
-      // The webview has no close callback we can hook without embedding
-      // a full webview package — the confirmed signal instead is the
-      // member returning to this app, which we pick up in
-      // didChangeAppLifecycleState and turn into the documented
-      // 3s/60s status poll.
-      _awaitingReturn = true;
+      final start = await startCheckout();
+      if (!mounted) return;
+      final check = await payInApp(
+        context,
+        start: start,
+        kind: 'membership',
+        onPhase: (p) {
+          if (mounted) setState(() => _confirming = p == PayPhase.confirming);
+        },
+      );
+      if (!mounted) return;
+      if (check.paid) {
+        // v4.1 §7: refresh — membership_tier is now the new plan.
+        HomeRepository.clearCache();
+        await _load();
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Payment confirmed — your membership is active.')),
+          );
+        }
+      } else if (check.failed) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text(paymentFailedMessage)));
+      } else if (!check.cancelled) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text(stillConfirmingMessage)));
+      }
     } catch (error) {
       if (mounted) BackendError.showSnackBar(context, error);
     } finally {
-      if (mounted) setState(() => _upgrading = false);
+      if (mounted) {
+        setState(() {
+          _upgrading = false;
+          _confirming = false;
+        });
+      }
     }
   }
 
@@ -100,75 +101,10 @@ class _MembershipScreenState extends State<MembershipScreen> with WidgetsBinding
 
   Future<void> _buyGoldPass() => _openCheckout(_repository.startGoldPassCheckout);
 
-  Future<void> _buyPoints(String bundle) => _openCheckout(() => _repository.startPointsCheckout(bundle: bundle));
-
-  /// Polls `checkout-status` every 3 seconds for up to 60 seconds (20
-  /// attempts) — exactly the guide's documented window. Stops early once
-  /// [CheckoutStatus.isSettled], then reloads plans so the "current
-  /// plan" badge reflects whatever the webhook actually granted.
-  Future<void> _pollCheckoutStatus() async {
-    if (!mounted) return;
-    setState(() => _confirming = true);
-    try {
-      for (var attempt = 0; attempt < 20; attempt++) {
-        if (!mounted) return;
-        final status = await _repository.checkoutStatus();
-        if (status.isSettled) {
-          if (mounted) {
-            final paid = status.latestMemberships.isNotEmpty && status.latestMemberships.first['status'] == 'active' ||
-                status.latestPoints.isNotEmpty && status.latestPoints.first['status'] == 'paid';
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(content: Text(paid ? 'Payment confirmed!' : 'Checkout finished — check your billing status.')),
-            );
-          }
-          await _load();
-          return;
-        }
-        await Future.delayed(const Duration(seconds: 3));
-      }
-      // Timed out without a settled status — payment may still confirm
-      // later via the webhook; say so rather than implying it failed.
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text("Still waiting for confirmation — this can take a minute. Pull to refresh shortly.")),
-        );
-      }
-    } catch (error) {
-      if (mounted) BackendError.showSnackBar(context, error);
-    } finally {
-      if (mounted) setState(() => _confirming = false);
-    }
-  }
-
+  /// v3.9: bundle ids are starter/regular/plus/max — the Buy Points
+  /// screen reads them from the server.
   Future<void> _openBuyPointsSheet() async {
-    // The guide confirms the request shape (`bundle` is a free-text
-    // identifier, e.g. `"240"`) but not the set of bundles actually on
-    // sale — these four are a placeholder guess for the picker until the
-    // team confirms the real list.
-    const bundles = ['60', '150', '240', '500'];
-    final chosen = await showModalBottomSheet<String>(
-      context: context,
-      backgroundColor: AppColors.ink,
-      builder: (context) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Padding(
-              padding: const EdgeInsets.all(AppDimens.space4),
-              child: Text('Buy Covenant Points', style: AppTextStyles.bodyBold()),
-            ),
-            for (final bundle in bundles)
-              ListTile(
-                title: Text('$bundle Points', style: AppTextStyles.body()),
-                trailing: const Icon(Icons.chevron_right, color: AppColors.lime),
-                onTap: () => context.pop(bundle),
-              ),
-            const SizedBox(height: AppDimens.space3),
-          ],
-        ),
-      ),
-    );
-    if (chosen != null) await _buyPoints(chosen);
+    await context.push('/profile/points/buy');
   }
 
   @override
