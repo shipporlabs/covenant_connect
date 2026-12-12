@@ -7,6 +7,8 @@
 -keep class com.paystack.** { *; }
 -dontwarn com.paystack.**
 
+# Paystack's SDK brings in OkHttp, which mentions optional TLS and logging
+# libraries the app doesn't ship. Tell R8 they're meant to be missing.
 -dontwarn org.bouncycastle.**
 -dontwarn org.conscrypt.**
 -dontwarn org.openjsse.**
