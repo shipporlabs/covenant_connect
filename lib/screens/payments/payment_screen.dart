@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../../models/membership.dart' show tierLabel, watLongDate;
 import '../../models/payment.dart';
 import '../../models/points.dart' show formatCount, formatMoney;
 import '../../repositories/payments_repository.dart';
@@ -15,7 +16,10 @@ enum PayMethod { card, other }
 
 /// The summary card at the top of the Pay screen ("YOU'RE BUYING").
 class PaySummary {
-  const PaySummary({required this.title, this.subtitle, this.amountLabel});
+  const PaySummary({required this.title, this.subtitle, this.amountLabel, this.note});
+
+  /// A line under the methods, e.g. "Your new plan starts today…".
+  final String? note;
 
   /// "Regular bundle", "Gold · monthly", "Whole Before Two".
   final String title;
@@ -345,6 +349,10 @@ class _PaymentScreenState extends State<PaymentScreen> {
               highlighted: !_cardAvailable,
               onTap: _payAnotherWay,
             ),
+            if (s.note != null) ...[
+              const SizedBox(height: AppDimens.space4),
+              TintNote(s.note!),
+            ],
             if (_note != null) ...[
               const SizedBox(height: AppDimens.space3),
               Text(_note!, style: AppTextStyles.body(color: AppColors.alert)),
@@ -449,8 +457,20 @@ class _PaymentScreenState extends State<PaymentScreen> {
         title = 'Spark placed';
         body = 'Your payment is confirmed. Your order shows what happens next.';
       default:
-        title = 'Membership active';
-        body = 'Your payment is confirmed and your new plan is ready.';
+        final name = c.tier == null ? null : tierLabel(c.tier!);
+        if (c.interval == 'week') {
+          title = 'Your 7-day Gold pass is live';
+        } else {
+          title = name == null ? 'Membership active' : '$name is active';
+        }
+        final end = c.periodEnd;
+        if (end == null) {
+          body = 'Your payment is confirmed and your new plan is ready.';
+        } else if (c.autoRenew == true) {
+          body = 'Your payment is confirmed. Renews automatically on ${watLongDate(end)}.';
+        } else {
+          body = 'Your payment is confirmed. Access until ${watLongDate(end)}.';
+        }
     }
     return LayoutBuilder(
       builder: (context, cons) => SingleChildScrollView(

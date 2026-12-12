@@ -4,6 +4,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../models/spark.dart' show formatSparkMoney, sparkDay;
 import '../../repositories/settings_repository.dart';
 import '../../services/backend_error.dart';
+import '../../services/public_api_client.dart';
 import '../../theme/app_colors.dart';
 import '../../theme/app_dimens.dart';
 import '../../theme/app_text_styles.dart';
@@ -25,6 +26,7 @@ class ReceiptsScreen extends StatefulWidget {
 
 class _ReceiptsScreenState extends State<ReceiptsScreen> {
   final _repository = SettingsRepository();
+  final _api = PublicApiClient();
   List<Map<String, dynamic>> _invoices = [];
   bool _loading = true;
 
@@ -34,10 +36,17 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
     _load();
   }
 
+  /// v4.2 §9: `GET /invoices` (membership and Sparks together); falls
+  /// back to the older `settings/billing` view.
   Future<void> _load() async {
     setState(() => _loading = true);
     try {
-      final result = await _repository.fetchBilling();
+      Map<String, dynamic> result;
+      try {
+        result = await _api.get('/api/public/mobile/invoices');
+      } catch (_) {
+        result = await _repository.fetchBilling();
+      }
       final raw = result['invoices'];
       final list = raw is List ? raw : const [];
       if (mounted) {
@@ -50,9 +59,34 @@ class _ReceiptsScreenState extends State<ReceiptsScreen> {
     }
   }
 
+  /// `pdf_url` lasts an hour and is null for a few seconds after payment:
+  /// fetch the receipt again (`?id=`) just before opening it.
   Future<void> _openPdf(Map<String, dynamic> invoice) async {
-    final url = invoice['pdf_url'] as String?;
-    if (url == null) return;
+    final id = invoice['id']?.toString();
+    String? url = invoice['pdf_url'] as String?;
+    if (id != null) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Preparing your receipt…')));
+      for (var i = 0; i < 5; i++) {
+        try {
+          final r = await _api.get('/api/public/mobile/invoices', query: {'id': id});
+          final fresh = r['invoice'];
+          url = fresh is Map ? fresh['pdf_url'] as String? : null;
+          if (url != null) break;
+        } catch (_) {
+          break;
+        }
+        await Future<void>.delayed(const Duration(seconds: 3));
+      }
+      if (mounted) ScaffoldMessenger.of(context).hideCurrentSnackBar();
+    }
+    if (url == null) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Your receipt is still being prepared. Please try again in a moment.')),
+        );
+      }
+      return;
+    }
     final uri = Uri.tryParse(url);
     if (uri == null) return;
     try {

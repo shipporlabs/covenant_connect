@@ -93,6 +93,10 @@ class PaymentCheck {
     this.orderId,
     this.title,
     this.statusLabel,
+    this.tier,
+    this.interval,
+    this.autoRenew,
+    this.periodEnd,
   });
 
   /// paid / pending / failed / missing — plus cancelled when the member
@@ -109,6 +113,12 @@ class PaymentCheck {
   final String? orderId;
   final String? title;
   final String? statusLabel;
+
+  /// Membership (v4.2 §5): the plan bought and how it continues.
+  final String? tier;
+  final String? interval;
+  final bool? autoRenew;
+  final DateTime? periodEnd;
 
   bool get paid => status == 'paid';
   bool get failed => status == 'failed';
@@ -127,6 +137,10 @@ class PaymentCheck {
         orderId: orderId,
         title: title,
         statusLabel: statusLabel,
+        tier: tier,
+        interval: interval,
+        autoRenew: autoRenew,
+        periodEnd: periodEnd,
       );
 
   static PaymentCheck fromStatus(Map<String, dynamic> map) {
@@ -155,6 +169,10 @@ class PaymentCheck {
       orderId: _str(payment['order_id']),
       title: _str(payment['title']),
       statusLabel: _str(payment['status_label']),
+      tier: _str(payment['tier']) ?? _str(map['membership_tier']),
+      interval: _str(payment['interval']),
+      autoRenew: payment['auto_renew'] is bool ? payment['auto_renew'] as bool : null,
+      periodEnd: DateTime.tryParse((payment['current_period_end'] ?? map['membership_expires_at'] ?? '').toString()),
     );
   }
 }

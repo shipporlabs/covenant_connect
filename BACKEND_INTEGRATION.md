@@ -369,6 +369,35 @@ pull-to-refresh via `RefreshIndicator`; added on top of that:
   doing — the manual refresh button and pull-to-refresh gesture still
   report errors directly since those are user-initiated.
 
+## 0q. December 2026 — v4.2 Membership
+
+- `GET /membership` drives the whole screen (`lib/models/membership.dart`):
+  current plan card (tier, ready-made `state_label`, 7-day pass chip,
+  monthly Points), "Stop automatic renewal" only when `can_stop_renewal`
+  (confirm → `POST /membership {action: stop_renewal}` → reload),
+  "Renew" for `ending`, "Pay again" (warning) for `past_due`.
+- Plans from `plans[]` with server prices (`display`), Monthly / Annual
+  toggle, ₦/$ switch (₦ suggested when the device region is Nigeria),
+  button wording from `change` (Upgrade to / Switch to / Your plan). Free
+  plan has no button. 7-day Gold pass only when `week_pass.available`
+  (`interval: week`, `mode: once`). Compare table from `comparison`.
+- Checkout: `mode: subscribe`, `return_url` …/dashboard/account?paid=1;
+  the `plan` summary feeds the Pay screen. Changing plan while paid adds
+  the note "Your new plan starts today… renewal stops so you are not
+  charged twice". Refusal codes handled (`week_pass_used` reloads,
+  `no_profile` links to the profile, others show `error`).
+- Success screen (86) reads `tier`, `interval`, `auto_renew` and
+  `current_period_end` from checkout-status: "Gold is active · Renews
+  automatically on …" or "Access until …"; then reload `/membership` and
+  clear the `/home` cache.
+- Team invoices (`requests[]`): banner + Pay → Paystack page in the app
+  (no card sheet) → checkout-status for 30 s → `check_request` once.
+- Receipts: "Recent receipts" from `receipts[]`; the Receipts screen now
+  uses `GET /invoices` and fetches `?id=` for a fresh PDF link on every
+  tap (retrying while "Preparing your receipt…").
+- Removed: the old placeholder price table (`membership_plan.dart`) and
+  the direct `subscriptions` / `membership_invoices` reads.
+
 ## 0p. December 2026 — payment screens 80–88 and the card-sheet crash
 
 - **Crash fix:** Paystack's card sheet is a Material bottom sheet; the
