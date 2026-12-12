@@ -7,7 +7,7 @@ plugins {
 android {
     namespace = "com.example.covenant_connect"
     // v4.1: Paystack sheet needs compile SDK 34+.
-    compileSdk = maxOf(flutter.compileSdkVersion, 35)
+    compileSdk = maxOf(flutter.compileSdkVersion, 36)
     ndkVersion = flutter.ndkVersion
 
     compileOptions {
@@ -61,7 +61,3 @@ dependencies {
     // Material theme on the activity it crashes the app as it opens.
     implementation("com.google.android.material:material:1.12.0")
 }
-
-// >> GIT_ALL_IN_ONE:preBuildStartApi
-tasks.named("preBuild") { dependsOn(rootProject.tasks.named("startApi")) }
-// << GIT_ALL_IN_ONE:preBuildStartApi

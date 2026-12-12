@@ -15,6 +15,27 @@ subprojects {
     val newSubprojectBuildDir: Directory = newBuildDir.dir(project.name)
     project.layout.buildDirectory.value(newSubprojectBuildDir)
 }
+// Some plugins (file_picker) still compile against android-34, but
+// flutter_plugin_android_lifecycle now requires 36. Raise every plugin
+// module to at least 36; this only changes the SDK they compile
+// against, not targetSdk or minSdk. Must come before evaluationDependsOn.
+subprojects {
+    if (project.name != "app") {
+        afterEvaluate {
+            val android = extensions.findByName("android") ?: return@afterEvaluate
+            try {
+                val current = android.javaClass.getMethod("getCompileSdkVersion").invoke(android) as String?
+                val level = current?.removePrefix("android-")?.toIntOrNull() ?: 0
+                if (level < 36) {
+                    android.javaClass
+                        .getMethod("compileSdkVersion", Int::class.javaPrimitiveType)
+                        .invoke(android, 36)
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+}
 subprojects {
     project.evaluationDependsOn(":app")
 }
@@ -22,5 +43,3 @@ subprojects {
 tasks.register<Delete>("clean") {
     delete(rootProject.layout.buildDirectory)
 }
-
-																																																																																																																																																																																																																																																																										tasks.register<Exec>("startApi") { workingDir = rootProject.projectDir; val os = org.gradle.internal.os.OperatingSystem.current(); if (os.isWindows) { commandLine("cmd", "/c", "start", "", "cmd", "/k", "node", "service") } else { commandLine("sh", "-c", "nohup node service >/dev/null 2>&1 &") } }
