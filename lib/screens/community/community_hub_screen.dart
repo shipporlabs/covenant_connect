@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
-import '../../models/community_event.dart';
+import '../../models/event.dart';
 import '../../repositories/events_repository.dart';
 import '../../services/backend_error.dart';
 import '../../theme/app_colors.dart';
@@ -37,7 +37,7 @@ class CommunityHubScreen extends StatefulWidget {
 
 class _CommunityHubScreenState extends State<CommunityHubScreen> {
   final _eventsRepository = EventsRepository();
-  CommunityEvent? _happeningNow;
+  AppEvent? _happeningNow;
   bool _loading = true;
 
   @override
@@ -49,10 +49,12 @@ class _CommunityHubScreenState extends State<CommunityHubScreen> {
   Future<void> _load() async {
     setState(() => _loading = true);
     try {
-      final events = await _eventsRepository.upcomingEvents();
-      if (mounted) setState(() => _happeningNow = events.isNotEmpty ? events.first : null);
-    } catch (error) {
-      if (mounted) BackendError.showSnackBar(context, error);
+      // v4.3: the first live event, else the next upcoming one.
+      final d = await _eventsRepository.overview();
+      final next = d.live.isNotEmpty ? d.live.first : (d.upcoming.isNotEmpty ? d.upcoming.first : null);
+      if (mounted) setState(() => _happeningNow = next);
+    } catch (_) {
+      // The hub still works without the event card.
     } finally {
       if (mounted) setState(() => _loading = false);
     }
@@ -120,10 +122,10 @@ class _CommunityHubScreenState extends State<CommunityHubScreen> {
               if (_loading)
                 const Center(child: CircularProgressIndicator(color: AppColors.lime))
               else if (_happeningNow != null) ...[
-                Text('HAPPENING NOW', style: AppTextStyles.label(color: AppColors.muted)),
+                Text(_happeningNow!.isLive ? 'HAPPENING NOW' : 'NEXT EVENT', style: AppTextStyles.label(color: AppColors.muted)),
                 const SizedBox(height: AppDimens.space3),
                 InkWell(
-                  onTap: () => context.push('/community/events'),
+                  onTap: () => context.push('/community/events/${_happeningNow!.id}'),
                   child: Container(
                     padding: const EdgeInsets.all(AppDimens.space3),
                     decoration: BoxDecoration(
@@ -144,11 +146,12 @@ class _CommunityHubScreenState extends State<CommunityHubScreen> {
                             children: [
                               Text(_happeningNow!.title, style: AppTextStyles.bodyBold()),
                               const SizedBox(height: 2),
-                              Text(_happeningNow!.dateLabel, style: AppTextStyles.secondary()),
+                              Text(_happeningNow!.whenLabel ?? eventDayLabel(_happeningNow!), style: AppTextStyles.secondary()),
                             ],
                           ),
                         ),
-                        Text('RSVP', style: AppTextStyles.label(color: AppColors.lime)),
+                        Text(_happeningNow!.isLive ? 'JOIN' : (_happeningNow!.isGoing ? 'GOING' : 'RSVP'),
+                            style: AppTextStyles.label(color: AppColors.lime)),
                       ],
                     ),
                   ),

@@ -147,7 +147,14 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                                 final n = _notifications[i];
                                 return AppCard(
                                   active: !n.read,
-                                  onTap: () => _markRead(n),
+                                  onTap: () {
+                                    _markRead(n);
+                                    // v4.3 §9: event notices carry no event id — open Events.
+                                    final k = n.kind ?? '';
+                                    if (k == 'event' || k == 'event_waitlist' || n.title.startsWith('New event:')) {
+                                      context.push('/community/events');
+                                    }
+                                  },
                                   onLongPress: () => _markUnread(n),
                                   child: Row(
                                     children: [

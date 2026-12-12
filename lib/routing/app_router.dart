@@ -16,7 +16,6 @@ import '../screens/questionnaire/spotlight_welcome_screen.dart';
 import '../screens/home/home_dashboard_screen.dart';
 import '../screens/events/events_screen.dart';
 import '../screens/events/event_detail_screen.dart';
-import '../screens/events/event_confirmed_screen.dart';
 import '../screens/browse/browse_screen.dart';
 import '../screens/matches/matches_screen.dart';
 import '../screens/profile/warm_intro_screen.dart';
@@ -235,15 +234,18 @@ final GoRouter appRouter = GoRouter(
                 ),
                 GoRoute(
                   path: 'events',
-                  builder: (context, state) => const EventsScreen(),
+                  // v4.3: ?tab=upcoming|live|past picks the opening tab.
+                  builder: (context, state) => EventsScreen(initialTab: state.uri.queryParameters['tab']),
                   routes: [
                     GoRoute(
                       path: ':id',
                       builder: (context, state) => EventDetailScreen(eventId: state.pathParameters['id']!),
                       routes: [
+                        // Old link from before v4.3 — the detail screen now
+                        // shows "You're going" itself.
                         GoRoute(
                           path: 'confirmed',
-                          builder: (context, state) => EventConfirmedScreen(eventId: state.pathParameters['id']!),
+                          builder: (context, state) => EventDetailScreen(eventId: state.pathParameters['id']!),
                         ),
                       ],
                     ),

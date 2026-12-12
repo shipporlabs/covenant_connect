@@ -369,6 +369,34 @@ pull-to-refresh via `RefreshIndicator`; added on top of that:
   doing — the manual refresh button and pull-to-refresh gesture still
   report errors directly since those are user-initiated.
 
+## 0r. December 2026 — v4.3 Events
+
+- `GET /events` (`lib/repositories/events_repository.dart`,
+  `lib/models/event.dart`) replaces the direct `community_events` reads.
+  Upcoming / Live / Past tabs; the server's `layer`/`state` decide the tab.
+  Opens on Live when something is live. Refreshes every minute while an
+  event is live or starts within the hour. Past pages with
+  `?layer=past&offset=`. Date Night cards open `web_url` in the browser.
+  Card wording follows §2.2 (Join now / Join event / You're going — view
+  details / Watch the replay / View event).
+- Event screen (`?id=`, refresh every 30 s while upcoming/live): cover
+  badge (Live · Webinar / Event full / Premium / In person, Replay
+  available, Past event, Cancelled), facts in WAT, details, speakers,
+  counts only (never who). Sign-up block from `rsvp` and `access`:
+  RSVP — save my place → "Confirm your place" sheet (screen 25, optional
+  Google Calendar), Maybe / Not going, Clear my RSVP, Join the waitlist
+  when full (position "#2 of 8"), upgrade box for `tier_locked` /
+  `premium_only` → Membership. Going: "You're going", meeting link only
+  from `join.url` (Join meeting when `open_now`, "link not added yet" +
+  Check again otherwise), venue for in-person, Add to calendar
+  (`calendar.google_url`), Share (`web_url`), Change/Cancel my RSVP.
+  Past: wrap-up, Watch the replay (YouTube app / browser), Attended,
+  registration closed, cancelled. All `POST /events` refusals handled by
+  `code`; the event returned with a refusal replaces the screen's copy.
+- Notices of kind `event` / `event_waitlist` (and "New event: …") open
+  the Events screen. Removed `community_event.dart` and the separate
+  "confirmed" screen (its old route now shows the event).
+
 ## 0q. December 2026 — v4.2 Membership
 
 - `GET /membership` drives the whole screen (`lib/models/membership.dart`):
