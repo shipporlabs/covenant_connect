@@ -23,6 +23,7 @@ import '../screens/settings/photos_screen.dart';
 import '../screens/profile/member_profile_screen.dart';
 import '../screens/chat/chat_list_screen.dart';
 import '../screens/chat/conversation_screen.dart';
+import '../screens/verification/verification_screen.dart';
 import '../screens/sound/sound_screen.dart';
 import '../screens/community/community_hub_screen.dart';
 import '../screens/community/love_stories_screen.dart';
@@ -403,6 +404,12 @@ final GoRouter appRouter = GoRouter(
       path: '/profile/settings/receipts',
       parentNavigatorKey: rootNavigatorKey,
       builder: (context, state) => const ReceiptsScreen(),
+    ),
+    // Screens 110–127: ID verification (v4.4).
+    GoRoute(
+      path: '/profile/verification',
+      parentNavigatorKey: rootNavigatorKey,
+      builder: (context, state) => const VerificationScreen(),
     ),
   ],
 );

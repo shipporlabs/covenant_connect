@@ -326,13 +326,8 @@ class _ProfileSettingsScreenState extends State<ProfileSettingsScreen> {
                       onTap: () => context.push('/profile/settings/photos'),
                     ),
                     _NavRow(
-                      label: 'ID verification · ${profile?.isVerified == true ? 'Approved' : 'Pending'}',
-                      onTap: () => _infoDialog(
-                        'ID verification',
-                        profile?.isVerified == true
-                            ? 'Your ID has been verified.'
-                            : 'Your ID verification is still pending review.',
-                      ),
+                      label: profile?.isVerified == true ? 'ID verification · Verified' : 'ID verification',
+                      onTap: () => context.push('/profile/verification'),
                     ),
                     _NavRow(
                       label: 'Preferred match age · ${profile?.preferredMinAge ?? '—'}-${profile?.preferredMaxAge ?? '—'}',

@@ -50,6 +50,10 @@ dependencies:
   # (`limit:` needs 1.1+) and video capture.
   image_picker: ^1.1.2
 
+  # ID verification (v4.4 §4): the document may be a PDF, which
+  # image_picker can't pick.
+  file_picker: ^8.0.0
+
   # Pure-Dart crop + JPEG re-encode for the Adjust photo screen, run in an
   # isolate (lib/services/photo_processing.dart).
   image: ^4.2.0

@@ -369,6 +369,30 @@ pull-to-refresh via `RefreshIndicator`; added on top of that:
   doing — the manual refresh button and pull-to-refresh gesture still
   report errors directly since those are user-initiated.
 
+## 0s. December 2026 — v4.4 ID verification
+
+Screens 110–127 now run on `GET/POST /api/public/mobile/verification`
+(`lib/models/verification.dart`, `lib/repositories/verification_repository.dart`,
+`lib/screens/verification/verification_screen.dart`, route `/profile/verification`).
+
+- The status page is built from `phase`; the top card shows `headline` and
+  `message` as sent; step rows use `state` and `status_label`. The main
+  button opens `current_step`, or "Check and submit" for in review /
+  more info / not approved. Approved hides every edit control and shows
+  `decided_at`, the document type and `document_number_masked`.
+- Five-step form with "Save and finish later". Each save sends only the
+  fields that changed (empty → null). Uploads are the three calls
+  (link → PUT with the real Content-Type → save under `save_as`); photos are
+  scaled to a 2000 px long edge, the selfie opens the front camera, the
+  document offers camera, photos or a file (PDF via `file_picker`).
+- Refusals by `code`: `invalid` marks the field, `incomplete` jumps to the
+  first missing step, `locked` reloads, upload errors show the red box (127).
+- Privacy (§9): screenshots blocked with FLAG_SECURE while the screen is
+  open (MainActivity channel `covenant_connect/secure_screen`); picked
+  files are deleted after upload; preview links are never stored.
+- Notices of kind `submission` about the ID check open the screen. The old
+  `POST /settings/verification` is retired (410) and no longer called.
+
 ## 0r. December 2026 — v4.3 Events
 
 - `GET /events` (`lib/repositories/events_repository.dart`,

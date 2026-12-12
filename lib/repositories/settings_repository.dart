@@ -71,6 +71,7 @@ class SettingsRepository {
   /// `verification` — latest request status. `{note?}` starts a new one.
   Future<Map<String, dynamic>> fetchVerification() => getSection('verification');
 
+  @Deprecated('Retired in v4.4 (410 moved) — use VerificationRepository.')
   Future<void> startVerification({String? note}) => postSection('verification', {if (note != null) 'note': note});
 
   /// `match` — `match_age_min`/`match_age_max` (18–99).

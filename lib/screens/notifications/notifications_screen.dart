@@ -153,6 +153,9 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                                     final k = n.kind ?? '';
                                     if (k == 'event' || k == 'event_waitlist' || n.title.startsWith('New event:')) {
                                       context.push('/community/events');
+                                    } else if (_isVerificationNotice(n.kind, n.title)) {
+                                      // v4.4 §8: every ID-check notice opens the verification screen.
+                                      context.push('/profile/verification');
                                     }
                                   },
                                   onLongPress: () => _markUnread(n),
@@ -190,4 +193,17 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
       ),
     );
   }
+}
+/// v4.4 §8 — notices of kind `submission` about the ID check.
+bool _isVerificationNotice(String? kind, String title) {
+  final t = title.toLowerCase();
+  const titles = [
+    'please verify your identity',
+    'you are now id verified',
+    'we need a little more for your id check',
+    'your id verification was not approved',
+    'your verified badge has been removed',
+  ];
+  if (titles.contains(t)) return true;
+  return (kind ?? '') == 'submission' && (t.contains('verif') || t.contains('id check'));
 }

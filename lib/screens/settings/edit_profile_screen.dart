@@ -564,7 +564,7 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
                               _linkRow(
                                 'Verification',
                                 _verified ? 'Verified' : 'ID verification',
-                                () => context.push('/profile/settings'),
+                                () => context.push('/profile/verification'),
                               ),
                               _linkRow('Main photo', 'Photos & intro video', () => context.push('/profile/settings/photos')),
                             ],
