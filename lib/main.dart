@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'config/app_config.dart';
 import 'routing/app_router.dart';
+import 'services/deep_links.dart';
 import 'services/paystack_sheet.dart';
 import 'services/pending_payment_watcher.dart';
 import 'utils/questionnaire_store.dart';
@@ -44,6 +45,8 @@ class _CovenantConnectAppState extends State<CovenantConnectApp> with WidgetsBin
     WidgetsBinding.instance.addObserver(this);
     // v4.1 §6: a payment finished while the app was closed.
     WidgetsBinding.instance.addPostFrameCallback((_) => PendingPaymentWatcher.check());
+    // v4.5 §9: covenantconnect://sound/<id> and the evening email link.
+    DeepLinks.start(appRouter);
   }
 
   @override

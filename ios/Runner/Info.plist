@@ -72,5 +72,18 @@
 	<string>Choose photos for your profile and to send in chat.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Record voice notes in chat and sound for your intro video.</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>app.covenantconnect</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>covenantconnect</string>
+			</array>
+		</dict>
+	</array>
+	<key>FlutterDeepLinkingEnabled</key>
+	<false/>
 </dict>
 </plist>

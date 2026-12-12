@@ -1,215 +1,156 @@
-import 'package:supabase_flutter/supabase_flutter.dart';
-import '../models/sound_item.dart';
-import '../models/sound_pack.dart';
-import 'profile_repository.dart';
+import '../models/sound.dart';
+import '../services/public_api_client.dart';
 
-/// Covenant Sound (v2 guide §13 "The Covenant Sound"). Real tables:
-/// `sound_content`, `sound_categories`, `sound_likes`, `sound_saves`,
-/// `sound_reflections`, `sound_challenges`, `sound_challenge_days`,
-/// `sound_challenge_progress`. See the model doc comments in
-/// `sound_item.dart`/`sound_pack.dart` for exactly which columns changed
-/// from the earlier guess — the two biggest corrections: every like/
-/// save/reflection keys on `content_id` + `profile_id` (not `sound_id` +
-/// `user_id`), and there is no `sound_packs` table (replaced by
-/// `sound_categories`, a fixed set of library sections). Published
-/// content is already the only thing visible to members by policy
-/// (`status` gating) — this repository doesn't add its own filter on
-/// top, row-level security is the authority.
+/// The Covenant Sound — mobile API v4.5 (`/sound`, `/share`).
 class SoundRepository {
-  SoundRepository({ProfileRepository? profileRepository}) : _profileRepository = profileRepository ?? ProfileRepository();
+  SoundRepository({PublicApiClient? apiClient}) : _api = apiClient ?? PublicApiClient();
 
-  final ProfileRepository _profileRepository;
+  final PublicApiClient _api;
+  static const _path = '/api/public/mobile/sound';
 
-  SupabaseClient get _client => Supabase.instance.client;
+  /// §2 — the whole screen (every tab but My Sound).
+  Future<SoundHome> home() async => SoundHome.fromMap(await _get());
 
-  Future<List<SoundItem>> fetchAll() async {
-    final myProfileId = await _myProfileIdOrNull();
-
-    final rows = await _client.from('sound_content').select().order('sort_order');
-    final categories = await _categoryNamesById();
-
-    final likedIds = myProfileId == null
-        ? <String>{}
-        : {
-            for (final r in await _client.from('sound_likes').select('content_id').eq('profile_id', myProfileId))
-              r['content_id'].toString(),
-          };
-    final savedIds = myProfileId == null
-        ? <String>{}
-        : {
-            for (final r in await _client.from('sound_saves').select('content_id').eq('profile_id', myProfileId))
-              r['content_id'].toString(),
-          };
-
-    return (rows as List)
-        .cast<Map<String, dynamic>>()
-        .map((row) => _mapRow(row, categories, likedIds, savedIds))
-        .toList();
+  /// §3 — search, category and paging. Returns categories too.
+  Future<SoundLibraryPage> library({String? q, String? categoryId, String? kind, int offset = 0, int limit = 20}) async {
+    final res = await _get({
+      'view': 'library',
+      if (q != null && q.trim().isNotEmpty) 'q': q.trim(),
+      if (categoryId != null) 'category': categoryId,
+      if (kind != null) 'kind': kind,
+      'offset': '$offset',
+      'limit': '$limit',
+    });
+    return SoundLibraryPage.fromMap(res['library'] is Map ? Map<String, dynamic>.from(res['library'] as Map) : const {});
   }
 
-  Future<SoundItem> soundDetails(String soundId) async {
-    final myProfileId = await _myProfileIdOrNull();
-    final row = Map<String, dynamic>.from(await _client.from('sound_content').select().eq('id', soundId).single());
-    final categories = await _categoryNamesById();
-    final liked = myProfileId == null
-        ? false
-        : (await _client.from('sound_likes').select('content_id').eq('content_id', soundId).eq('profile_id', myProfileId))
-            .isNotEmpty;
-    final saved = myProfileId == null
-        ? false
-        : (await _client.from('sound_saves').select('content_id').eq('content_id', soundId).eq('profile_id', myProfileId))
-            .isNotEmpty;
-    return _mapRow(row, categories, liked ? {soundId} : {}, saved ? {soundId} : {});
+  /// §5 — My Sound.
+  Future<MySound> mine() async {
+    final res = await _get({'view': 'mine'});
+    return MySound.fromMap(res['mine'] is Map ? Map<String, dynamic>.from(res['mine'] as Map) : const {});
   }
 
-  SoundItem _mapRow(
-    Map<String, dynamic> row,
-    Map<String, String> categories,
-    Set<String> likedIds,
-    Set<String> savedIds,
-  ) {
-    final id = row['id'].toString();
-    final categoryId = row['category_id']?.toString();
-    final kind = row['kind'] as String? ?? 'video';
-    final durationSeconds = row['duration_seconds'] as int?;
-    return SoundItem(
-      id: id,
-      title: row['title'] as String? ?? 'Untitled',
-      category: categories[categoryId] ?? (kind[0].toUpperCase() + kind.substring(1)),
-      duration: _formatDuration(durationSeconds),
-      thumbnailStoragePath: row['custom_thumbnail_path'] as String?,
-      thumbnailUrl: row['thumbnail_url'] as String?,
-      youtubeUrl: row['youtube_url'] as String?,
-      youtubeId: row['youtube_id'] as String?,
-      kind: kind,
-      description: row['description'] as String?,
-      featured: row['featured'] as bool? ?? false,
-      audioUrl: row['youtube_url'] as String?,
-      liked: likedIds.contains(id),
-      saved: savedIds.contains(id),
+  /// §7 / §8 — one tab at a time (pull-to-refresh on those tabs).
+  Future<List<SoundPack>> packs() async {
+    final res = await _get({'view': 'packs'});
+    return SoundHome.fromMap({'packs': res['packs']}).packs;
+  }
+
+  Future<({int points, List<SoundChallenge> challenges})> challenges() async {
+    final res = await _get({'view': 'challenges'});
+    final h = SoundHome.fromMap(res);
+    return (points: h.points, challenges: h.challenges);
+  }
+
+  /// §4 — the player.
+  Future<SoundDetail> sound(String id) async => SoundDetail.fromMap(await _get({'id': id}));
+
+  /// More reflections (newest first).
+  Future<SoundDetail> moreReflections(String id, int offset) async =>
+      SoundDetail.fromMap(await _get({'id': id, 'offset': '$offset'}));
+
+  // ------------------------------------------------------------- actions
+
+  Future<({bool liked, int likes})> like(String soundId, bool on) async {
+    final r = await _post({'action': 'like', 'sound_id': soundId, 'on': on});
+    return (liked: r['liked'] == true, likes: (r['likes'] as num?)?.toInt() ?? 0);
+  }
+
+  Future<({bool saved, String? message})> save(String soundId, bool on) async {
+    final r = await _post({'action': 'save', 'sound_id': soundId, 'on': on});
+    return (saved: r['saved'] == true, message: r['message']?.toString());
+  }
+
+  Future<Reflection> reflect(String soundId, String body) async {
+    final r = await _post({'action': 'reflect', 'sound_id': soundId, 'body': body});
+    return Reflection.fromMap(Map<String, dynamic>.from(r['reflection'] as Map));
+  }
+
+  Future<void> deleteReflection(String id) => _post({'action': 'delete_reflection', 'reflection_id': id});
+
+  /// Returns the thank-you to show.
+  Future<String> reportReflection(String id, {String? reason}) async {
+    final r = await _post({'action': 'report_reflection', 'reflection_id': id, if (reason != null && reason.isNotEmpty) 'reason': reason});
+    return r['message']?.toString() ?? 'Thank you. Our team will take a look.';
+  }
+
+  Future<SoundPlaylist> createPlaylist(String name) => _playlist({'action': 'create_playlist', 'name': name});
+
+  Future<SoundPlaylist> renamePlaylist(String id, String name) =>
+      _playlist({'action': 'rename_playlist', 'playlist_id': id, 'name': name});
+
+  Future<void> deletePlaylist(String id) => _post({'action': 'delete_playlist', 'playlist_id': id});
+
+  Future<SoundPlaylist> addToPlaylist(String playlistId, String soundId) =>
+      _playlist({'action': 'playlist_add', 'playlist_id': playlistId, 'sound_id': soundId});
+
+  Future<SoundPlaylist> removeFromPlaylist(String playlistId, String soundId) =>
+      _playlist({'action': 'playlist_remove', 'playlist_id': playlistId, 'sound_id': soundId});
+
+  Future<SoundPlaylist> move(String playlistId, String soundId, {required bool up}) =>
+      _playlist({'action': 'playlist_move', 'playlist_id': playlistId, 'sound_id': soundId, 'direction': up ? 'up' : 'down'});
+
+  /// §8 — tick / un-tick a challenge day.
+  Future<({int points, SoundChallenge challenge, String? message})> setDay(String challengeId, int day, {required bool done}) async {
+    final r = await _post({'action': done ? 'complete_day' : 'undo_day', 'challenge_id': challengeId, 'day_number': day});
+    return (
+      points: (r['points'] as num?)?.toInt() ?? 0,
+      challenge: SoundChallenge.fromMap(Map<String, dynamic>.from(r['challenge'] as Map)),
+      message: r['message']?.toString(),
     );
   }
 
-  Future<Map<String, String>> _categoryNamesById() async {
+  /// §9 — share fields from only an id.
+  Future<SoundShare?> share(String soundId) async {
     try {
-      final rows = await _client.from('sound_categories').select('id, name').eq('active', true);
-      return {for (final r in (rows as List).cast<Map<String, dynamic>>()) r['id'].toString(): r['name'].toString()};
-    } catch (_) {
-      return const {};
+      return SoundShare.fromMap(await _api.get('/api/public/mobile/share', query: {'type': 'sound', 'id': soundId}));
+    } catch (e) {
+      throw SoundException.from(e);
     }
   }
 
-  Future<String?> _myProfileIdOrNull() async {
-    if (_client.auth.currentUser == null) return null;
+  Future<SoundPlaylist> _playlist(Map<String, dynamic> body) async {
+    final r = await _post(body);
+    return SoundPlaylist.fromMap(Map<String, dynamic>.from(r['playlist'] as Map));
+  }
+
+  Future<Map<String, dynamic>> _get([Map<String, String>? query]) async {
     try {
-      return (await _profileRepository.myProfile()).id;
-    } catch (_) {
-      return null;
+      return await _api.get(_path, query: query);
+    } catch (e) {
+      throw SoundException.from(e);
     }
   }
 
-  static String _formatDuration(int? seconds) {
-    if (seconds == null) return '';
-    final minutes = seconds ~/ 60;
-    final remaining = seconds % 60;
-    return '$minutes:${remaining.toString().padLeft(2, '0')}';
-  }
-
-  Future<void> toggleLike(String soundId, {required bool liked}) async {
-    final myProfileId = (await _profileRepository.myProfile()).id;
-    if (liked) {
-      await _client.from('sound_likes').insert({'content_id': soundId, 'profile_id': myProfileId});
-    } else {
-      await _client.from('sound_likes').delete().eq('content_id', soundId).eq('profile_id', myProfileId);
-    }
-  }
-
-  Future<void> toggleSave(String soundId, {required bool saved}) async {
-    final myProfileId = (await _profileRepository.myProfile()).id;
-    if (saved) {
-      await _client.from('sound_saves').insert({'content_id': soundId, 'profile_id': myProfileId});
-    } else {
-      await _client.from('sound_saves').delete().eq('content_id', soundId).eq('profile_id', myProfileId);
-    }
-  }
-
-  Future<void> addReflection(String soundId, String text) async {
-    final myProfileId = (await _profileRepository.myProfile()).id;
-    await _client.from('sound_reflections').insert({
-      'content_id': soundId,
-      'profile_id': myProfileId,
-      'body': text,
-    });
-  }
-
-  /// Reflections thread on the detail page. Only rows where
-  /// `hidden = false` are meant for the public thread — moderators can
-  /// hide one without deleting it (§13 access rule "Members read visible
-  /// reflections").
-  Future<List<SoundReflection>> reflections(String soundId) async {
+  Future<Map<String, dynamic>> _post(Map<String, dynamic> body) async {
     try {
-      final rows = await _client
-          .from('sound_reflections')
-          .select()
-          .eq('content_id', soundId)
-          .eq('hidden', false)
-          .order('created_at', ascending: false);
-      return (rows as List).cast<Map<String, dynamic>>().map(SoundReflection.fromMap).toList();
-    } catch (_) {
-      return const [];
+      return await _api.post(_path, body);
+    } catch (e) {
+      throw SoundException.from(e);
     }
   }
+}
 
-  /// Library sections for the hub's "Packs" row — really
-  /// `sound_categories`, not member-curated bundles (see SoundCategory's
-  /// doc comment).
-  Future<List<SoundCategory>> fetchCategories() async {
-    try {
-      final rows = await _client.from('sound_categories').select().eq('active', true).order('sort_order');
-      return (rows as List).cast<Map<String, dynamic>>().map(SoundCategory.fromMap).toList();
-    } catch (_) {
-      return const [];
+/// §10 refusals; [message] is the server's sentence.
+class SoundException implements Exception {
+  SoundException(this.code, this.message);
+  final String code;
+  final String message;
+
+  factory SoundException.from(Object e) {
+    if (e is SoundException) return e;
+    if (e is PublicEndpointNotExposedException) {
+      return e.serverError != null
+          ? SoundException('not_found', e.serverError!)
+          : SoundException('not_available', 'The Covenant Sound is not available yet. Please try again later.');
     }
-  }
-
-  /// Challenges section on the hub — `sound_challenges` filtered to
-  /// `status = 'published'`, with each member's progress counted from
-  /// `sound_challenge_progress` rather than a participants table that
-  /// doesn't exist.
-  Future<List<SoundChallenge>> fetchChallenges() async {
-    final myProfileId = await _myProfileIdOrNull();
-    try {
-      final rows = await _client.from('sound_challenges').select().eq('status', 'published').order('sort_order');
-      final progressByChallenge = <String, int>{};
-      if (myProfileId != null) {
-        final progressRows =
-            await _client.from('sound_challenge_progress').select('challenge_id').eq('profile_id', myProfileId);
-        for (final r in (progressRows as List).cast<Map<String, dynamic>>()) {
-          final id = r['challenge_id'].toString();
-          progressByChallenge[id] = (progressByChallenge[id] ?? 0) + 1;
-        }
-      }
-      return (rows as List)
-          .cast<Map<String, dynamic>>()
-          .map((row) => SoundChallenge.fromMap(row, daysCompleted: progressByChallenge[row['id'].toString()] ?? 0))
-          .toList();
-    } catch (_) {
-      return const [];
+    if (e is PublicApiException) {
+      final code = e.code ?? (e.statusCode == 401 ? 'unauthorized' : (e.errorCode ?? 'failed'));
+      return SoundException(code, code == 'unauthorized' ? 'Please sign in again.' : (e.message ?? 'Something went wrong. Please try again.'));
     }
+    return SoundException('failed', "Couldn't reach the server. Check your connection and try again.");
   }
 
-  /// "Join"/continue a challenge — marks the next day complete in
-  /// `sound_challenge_progress`. There's no separate join step in the
-  /// real schema (no participants table), so the first tap both joins
-  /// and completes day 1. Points are most likely awarded by a database
-  /// trigger reading `points_per_day` into `covenant_points_events`
-  /// rather than by this call — nothing here writes points directly.
-  Future<void> markChallengeDayComplete(String challengeId, int dayNumber) async {
-    final myProfileId = (await _profileRepository.myProfile()).id;
-    await _client.from('sound_challenge_progress').insert({
-      'challenge_id': challengeId,
-      'profile_id': myProfileId,
-      'day_number': dayNumber,
-    });
-  }
+  @override
+  String toString() => message;
 }

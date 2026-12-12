@@ -5,7 +5,7 @@ import '../../config/app_config.dart';
 import '../../data/profile_options.dart';
 import '../../models/match_card.dart';
 import '../../models/profile.dart';
-import '../../models/sound_item.dart';
+import '../../models/sound.dart';
 import '../../repositories/daily_spark_repository.dart';
 import '../../repositories/home_repository.dart';
 import '../../repositories/sound_repository.dart';
@@ -43,7 +43,8 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen> {
   List<MatchCard> _matches = [];
   bool _profileReady = true;
   bool _noProfile = false;
-  SoundItem? _featuredSound;
+  /// v4.5 §11: `popular` from GET /sound — the "Listen. Reflect. Connect." strip.
+  List<Sound> _popular = const [];
   bool _loading = true;
   final Set<String> _sent = {};
   final Set<String> _saved = {};
@@ -74,11 +75,11 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen> {
             .fetchMatches()
             .then<MatchesResult?>((m) => m)
             .catchError((_) => null),
-        _soundRepository.fetchAll().then<List<SoundItem>?>((s) => s).catchError((_) => null),
+        _soundRepository.home().then<List<Sound>?>((h) => h.popular).catchError((_) => null),
       ]);
       if (!mounted) return;
       final matches = results[3] as MatchesResult?;
-      final sounds = results[4] as List<SoundItem>?;
+      final sounds = results[4] as List<Sound>?;
       setState(() {
         _home = results[0] as HomeData;
         _noProfile = false;
@@ -88,7 +89,7 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen> {
           _matches = matches.matches.where((m) => !m.locked).take(2).toList();
           _profileReady = matches.profileReady;
         }
-        if (sounds != null) _featuredSound = sounds.isNotEmpty ? sounds.first : null;
+        if (sounds != null) _popular = sounds;
       });
       // Show SAVED on matches already saved (v3.7 §2.3).
       final keys = await _spotlightRepository.savedKeys().catchError((_) => <String>{});
@@ -203,9 +204,13 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen> {
                             ),
                             const SizedBox(height: AppDimens.space3),
                           ],
-                        if (_featuredSound != null) ...[
+                        if (_popular.isNotEmpty) ...[
                           const SizedBox(height: AppDimens.space4),
-                          _SoundCard(sound: _featuredSound!, onPlay: () => context.push('/community/sound')),
+                          _SoundStrip(
+                            sounds: _popular,
+                            onOpen: (s) => context.push('/community/sound/${s.id}'),
+                            onAll: () => context.push('/community/sound'),
+                          ),
                         ],
                       ],
                     ),
@@ -407,34 +412,66 @@ class _MatchStrip extends StatelessWidget {
   }
 }
 
-class _SoundCard extends StatelessWidget {
-  const _SoundCard({required this.sound, required this.onPlay});
-  final SoundItem sound;
-  final VoidCallback onPlay;
+class _SoundStrip extends StatelessWidget {
+  const _SoundStrip({required this.sounds, required this.onOpen, required this.onAll});
+  final List<Sound> sounds;
+  final ValueChanged<Sound> onOpen;
+  final VoidCallback onAll;
 
   @override
   Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: onPlay,
-      child: Container(
-        padding: const EdgeInsets.all(AppDimens.space5),
-        decoration: BoxDecoration(color: const Color(0xFF15190A), border: Border.all(color: AppColors.lime.withOpacity(0.35))),
-        child: Row(
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
           children: [
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('THE COVENANT SOUND', style: AppTextStyles.label(color: AppColors.lime)),
-                  const SizedBox(height: AppDimens.space2),
-                  Text(sound.title, style: AppTextStyles.displaySmall().copyWith(fontSize: 20)),
-                ],
-              ),
-            ),
-            const Icon(Icons.play_circle_outline, color: AppColors.lime, size: 34),
+            Expanded(child: Text('THE COVENANT SOUND', style: AppTextStyles.label(color: AppColors.lime))),
+            GestureDetector(onTap: onAll, child: Text('See all', style: AppTextStyles.secondary(color: AppColors.lime))),
           ],
         ),
-      ),
+        const SizedBox(height: 4),
+        Text('Listen. Reflect. Connect.', style: AppTextStyles.displaySmall().copyWith(fontSize: 20)),
+        const SizedBox(height: AppDimens.space3),
+        SizedBox(
+          height: 150,
+          child: ListView.separated(
+            scrollDirection: Axis.horizontal,
+            itemCount: sounds.length,
+            separatorBuilder: (_, __) => const SizedBox(width: AppDimens.space3),
+            itemBuilder: (_, i) {
+              final s = sounds[i];
+              return GestureDetector(
+                onTap: () => onOpen(s),
+                child: SizedBox(
+                  width: 170,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      AspectRatio(
+                        aspectRatio: 16 / 9,
+                        child: Stack(
+                          fit: StackFit.expand,
+                          children: [
+                            Container(
+                              color: const Color(0xFF15190A),
+                              child: s.thumbnailUrl == null
+                                  ? const Icon(Icons.graphic_eq, color: AppColors.muted)
+                                  : Image.network(s.thumbnailUrl!, fit: BoxFit.cover, errorBuilder: (_, __, ___) => const Icon(Icons.graphic_eq, color: AppColors.muted)),
+                            ),
+                            const Center(child: Icon(Icons.play_circle_fill, color: Colors.white70, size: 30)),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Text(s.title, style: AppTextStyles.bodyBold(), maxLines: 2, overflow: TextOverflow.ellipsis),
+                    ],
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+      ],
     );
   }
 }

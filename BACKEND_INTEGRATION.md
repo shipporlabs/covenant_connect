@@ -369,6 +369,38 @@ pull-to-refresh via `RefreshIndicator`; added on top of that:
   doing — the manual refresh button and pull-to-refresh gesture still
   report errors directly since those are user-initiated.
 
+## 0t. December 2026 — v4.5 The Covenant Sound
+
+The Sound screens now run on `GET/POST /api/public/mobile/sound` instead of
+direct table reads (`lib/models/sound.dart`, `lib/repositories/sound_repository.dart`,
+`lib/screens/sound/`). The old Now Playing / detail screens and the
+`sound_item` / `sound_pack` models are gone.
+
+- `GET /sound` fills Library, Date-night packs and Challenges in one call;
+  My Sound loads when its tab opens. Wording comes from `copy`.
+- Library: search (300 ms debounce), category chips, featured card (only
+  with no search/filter), heading, paging by `offset` with no repeats.
+- Player (`/community/sound/:id`): YouTube's own embedded player in a web
+  view (`youtube_player.dart`, loaded with the covenantconnect.app origin);
+  no queue, lyrics, download or background play. Unavailable → "This can't
+  be played right now" + Open in YouTube. Like/save send the wanted state
+  (`on`), update at once and correct from the reply. Add to playlist sheet,
+  native share (`share.text` + `share.url`), reflections (3–600, newest
+  first, delete own, report others', "Hidden by the team" greyed), More like
+  this. 404 `not_found` → "This sound is no longer available."
+- My Sound: Saved, Liked, Playlists (create, rename, delete with confirm,
+  move up/down, remove — every reply replaces the local list).
+- Packs: player + one prompt card at a time ("Prompt 2 of 6"), share the
+  pack's sound.
+- Challenges: tick / un-tick days (`complete_day` / `undo_day`); the
+  "N Covenant points" chip is this screen's own tally and never touches the
+  Points wallet.
+- Home: `popular` is the "Listen. Reflect. Connect." strip.
+- Links: `covenantconnect://sound/<id>` (Android intent filter, iOS URL
+  type) and the evening email's `…/dashboard/sound?sound=<id>` open the
+  player through `lib/services/deep_links.dart` (app_links). Flutter's
+  default deep linking is turned off so it doesn't push the bare path.
+
 ## 0s. December 2026 — v4.4 ID verification
 
 Screens 110–127 now run on `GET/POST /api/public/mobile/verification`

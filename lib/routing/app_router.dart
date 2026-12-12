@@ -36,8 +36,7 @@ import '../screens/community/share_story_screen.dart';
 import '../screens/points/points_screens.dart';
 import '../models/points.dart';
 import '../screens/community/daily_wisdom_screen.dart';
-import '../screens/sound/sound_detail_screen.dart';
-import '../screens/sound/now_playing_screen.dart';
+import '../screens/sound/sound_player_screen.dart';
 import '../screens/sparks/sparks_screen.dart';
 import '../screens/sparks/spark_detail_screen.dart';
 import '../screens/sparks/send_spark_screen.dart';
@@ -254,15 +253,17 @@ final GoRouter appRouter = GoRouter(
                 ),
                 GoRoute(
                   path: 'sound',
-                  builder: (context, state) => const SoundScreen(),
+                  // v4.5: `?tab=mine|packs|challenges` opens a tab.
+                  builder: (context, state) => SoundScreen(initialTab: state.uri.queryParameters['tab']),
                   routes: [
+                    // Old link — the player is the only sound screen now.
                     GoRoute(
                       path: 'now-playing/:id',
-                      builder: (context, state) => NowPlayingScreen(soundId: state.pathParameters['id']!),
+                      builder: (context, state) => SoundPlayerScreen(soundId: state.pathParameters['id']!),
                     ),
                     GoRoute(
                       path: ':id',
-                      builder: (context, state) => SoundDetailScreen(soundId: state.pathParameters['id']!),
+                      builder: (context, state) => SoundPlayerScreen(soundId: state.pathParameters['id']!),
                     ),
                   ],
                 ),

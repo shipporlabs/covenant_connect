@@ -21,7 +21,7 @@ const _tiles = [
   _Tile(icon: Icons.calendar_today_outlined, title: 'Events', subtitle: 'Meet-ups and webinars', route: '/community/events'),
   _Tile(icon: Icons.help_outline, title: 'Ask & Learn', subtitle: 'Questions answered', route: '/community/ask-and-learn'),
   _Tile(icon: Icons.menu_book_outlined, title: 'Daily Wisdom', subtitle: 'A verse and a thought', route: '/community/daily-wisdom'),
-  _Tile(icon: Icons.graphic_eq, title: 'Covenant Sound', subtitle: 'Worship packs', route: '/community/sound'),
+  _Tile(icon: Icons.graphic_eq, title: 'Covenant Sound', subtitle: 'Listen. Reflect. Connect.', route: '/community/sound'),
   _Tile(icon: Icons.shopping_bag_outlined, title: 'Sparks', subtitle: 'Gifts and services', route: '/community/sparks'),
 ];
 
