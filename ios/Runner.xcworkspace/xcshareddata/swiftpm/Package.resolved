@@ -64,12 +64,48 @@
       }
     },
     {
+      "identity" : "nwwebsocket",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/pusher/NWWebSocket.git",
+      "state" : {
+        "revision" : "77026756335b3a9822b92e04b2b20c9b3e1c5c14",
+        "version" : "1.0.0"
+      }
+    },
+    {
+      "identity" : "paystack-sdk-ios",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/PaystackHQ/paystack-sdk-ios.git",
+      "state" : {
+        "revision" : "bbbc34a52a1c875fa241db1a8c37499f2d9e23e7",
+        "version" : "0.0.5"
+      }
+    },
+    {
       "identity" : "promises",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/google/promises.git",
       "state" : {
         "revision" : "f4a19a3c313dc2616c70bb49d29a799fb16be837",
         "version" : "2.4.1"
+      }
+    },
+    {
+      "identity" : "pusher-websocket-swift",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/pusher/pusher-websocket-swift.git",
+      "state" : {
+        "revision" : "34f28328baab5828ac4ae7914ea46a1f8517e5d1",
+        "version" : "10.2.0"
+      }
+    },
+    {
+      "identity" : "tweetnacl-swiftwrap",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/pusher/tweetnacl-swiftwrap",
+      "state" : {
+        "revision" : "10a1444a65e056ec4e00d4ae7db62e4d88b1c5b6",
+        "version" : "1.3.0"
       }
     }
   ],
