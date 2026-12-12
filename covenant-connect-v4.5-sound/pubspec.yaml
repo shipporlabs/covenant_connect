@@ -1,0 +1,109 @@
+name: covenant_connect
+description: Covenant Connect — a Christian matchmaking mobile app.
+publish_to: "none"
+version: 1.0.0+1
+
+environment:
+  sdk: ">=3.3.0 <4.0.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  cupertino_icons: ^1.0.8
+  share_plus: ^10.1.2
+
+
+  # Routing — powers the persistent bottom nav (StatefulShellRoute) and the
+  # full-screen pushes (conversation, settings) that intentionally hide it.
+  go_router: ^14.2.7
+
+  # Renders the exact Gloock (display) + Outfit (heading/body/label) fonts
+  # from the design spec without you having to source and bundle .ttf files
+  # yourself. First run needs network access once; after that it's cached.
+  # See README.md if you'd rather bundle the fonts locally instead.
+  google_fonts: ^6.2.1
+
+  # --- Backend integration (see BACKEND_INTEGRATION.md) ---
+
+  # The real backend: Postgres + Auth + Storage + Realtime.
+  supabase_flutter: ^2.6.0
+
+  # Native Google sign-in flow (feeds an ID token into
+  # supabase.auth.signInWithIdToken — the web broker flow is browser-only
+  # per the integration guide).
+  google_sign_in: ^6.2.1
+
+  # Deep-link handling for email confirmation and password-recovery
+  # redirects landing back in the app.
+  app_links: ^6.3.2
+
+  # Session tokens must live in the platform keychain/secure storage, not
+  # plain SharedPreferences — this backs a custom Supabase LocalStorage.
+  flutter_secure_storage: ^9.2.2
+
+  # Plain REST calls to the web-hosted /api/public/... endpoints (§4b, §6)
+  # — checkout, billing, invoices — which aren't reachable through the
+  # Supabase client.
+  http: ^1.2.2
+
+  # Photos & intro video (screens 72–75): camera, library multi-select
+  # (`limit:` needs 1.1+) and video capture.
+  image_picker: ^1.1.2
+
+  # ID verification (v4.4 §4): the document may be a PDF, which
+  # image_picker can't pick.
+  file_picker: ^8.0.0
+
+  # Pure-Dart crop + JPEG re-encode for the Adjust photo screen, run in an
+  # isolate (lib/services/photo_processing.dart).
+  image: ^4.2.0
+
+  # "Open mail app" on the Check your inbox screen (already in the lock
+  # file through supabase_flutter).
+  url_launcher: ^6.3.0
+
+  # covenantconnect://sound/<id> (v4.5 §9). Already in the lock file
+  # through supabase_flutter.
+
+  # MD5 of the profile id for saved_matches.candidate_key (v3.6 §4.3).
+  # Already in the lock file through other packages.
+  crypto: ^3.0.3
+
+  # Chat voice notes (v3.8 §4): record AAC .m4a, play signed links.
+  record: ^6.0.0
+  audioplayers: ^6.1.0
+  path_provider: ^2.1.4
+
+  # In-app payments (v4.1): Paystack's own card sheet (beta — `any` lets
+  # pub pick the current release; pubspec.lock then pins it) and an
+  # in-app WebView for "Pay another way" (transfer, USSD, bank).
+  paystack_flutter_sdk: any
+  webview_flutter: ^4.10.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^4.0.0
+
+flutter:
+  uses-material-design: true
+
+  # Only the brand artwork the app actually draws (~55 KB). The rest of
+  # assets/images and assets/icons (~3.4 MB of 1080px PNGs) isn't used in
+  # lib/, so it stays out of the APK.
+  assets:
+    - assets/images/Covenant_Connect_Mark_White.png
+    - assets/images/Covenant_Connect_Wordmark_White.png
+
+  # If you bundle your own font files instead of using google_fonts, drop
+  # the .ttf files into assets/fonts/ and uncomment this block (and remove
+  # the google_fonts calls in lib/theme/app_text_styles.dart).
+  # fonts:
+  #   - family: Gloock
+  #     fonts:
+  #       - asset: assets/fonts/Gloock-Regular.ttf
+  #   - family: Outfit
+  #     fonts:
+  #       - asset: assets/fonts/Outfit-Regular.ttf
+  #       - asset: assets/fonts/Outfit-Bold.ttf
+  #         weight: 700
